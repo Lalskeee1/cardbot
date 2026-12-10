@@ -52,6 +52,7 @@ RARITIES = {
     "ULTRA":        (0.5,  "💎"),
     "OG":           (1.5,  "👑"),
 }
+
 # Сколько очков даёт карточка каждой редкости. Меняй как хочешь.
 POINTS = {
     "Common":       5,
@@ -64,6 +65,12 @@ POINTS = {
     "ULTRA":        300,
     "OG":           200,
 }
+
+# ---- Обмен карточками между игроками ----
+TRADE_MIN_RARITY = "Legendary"  # менять можно карточки этой редкости и более редких
+TRADE_TTL = 1800                # сколько секунд действует предложение обмена
+TRADE_COOLDOWN = 30             # пауза между предложениями у одного игрока
+TRADABLE = {r for r, (w, _) in RARITIES.items() if w <= RARITIES[TRADE_MIN_RARITY][0]}
 
 # Карточки: редкость -> список персонажей. Добавляй и меняй как хочешь.
 CARDS = {
@@ -114,6 +121,34 @@ db.execute(
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT,
         kind TEXT, amount INTEGER, charge_id TEXT, ts INTEGER)"""
 )
+db.execute(
+    """CREATE TABLE IF NOT EXISTS collection (
+        user_id INTEGER, card TEXT, cnt INTEGER DEFAULT 0,
+        PRIMARY KEY (user_id, card))"""
+)
+db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+db.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, name TEXT)")
+db.execute(
+    """CREATE TABLE IF NOT EXISTS trades (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER,
+        from_id INTEGER, from_name TEXT, to_id INTEGER, to_name TEXT,
+        give TEXT, want TEXT, status TEXT, ts INTEGER, dm INTEGER DEFAULT 0)"""
+)
+try:  # для баз, где таблица обменов уже была без этой колонки
+    db.execute("ALTER TABLE trades ADD COLUMN dm INTEGER DEFAULT 0")
+except sqlite3.OperationalError:
+    pass
+# Один раз переносим старые коллекции (раздельные по чатам) в общую коллекцию игрока
+if not db.execute("SELECT 1 FROM meta WHERE key = 'collection_migrated'").fetchone():
+    db.execute(
+        "INSERT INTO collection (user_id, card, cnt) "
+        "SELECT user_id, card, SUM(cnt) FROM inventory GROUP BY user_id, card"
+    )
+    db.execute(
+        "INSERT OR IGNORE INTO users (user_id, username, name) "
+        "SELECT user_id, '', MAX(name) FROM scores GROUP BY user_id"
+    )
+    db.execute("INSERT INTO meta (key, value) VALUES ('collection_migrated', '1')")
 db.commit()
 
 
@@ -128,9 +163,9 @@ def save_roll(chat_id: int, user_id: int, name: str, card: str, points: int):
         (chat_id, user_id, name, points),
     )
     db.execute(
-        """INSERT INTO inventory (chat_id, user_id, card, cnt) VALUES (?, ?, ?, 1)
-           ON CONFLICT(chat_id, user_id, card) DO UPDATE SET cnt = cnt + 1""",
-        (chat_id, user_id, card),
+        """INSERT INTO collection (user_id, card, cnt) VALUES (?, ?, 1)
+           ON CONFLICT(user_id, card) DO UPDATE SET cnt = cnt + 1""",
+        (user_id, card),
     )
     db.commit()
 
@@ -221,6 +256,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"/top — таблица лидеров чата\n"
         f"/me — твоя статистика\n"
         f"/points — сколько очков даёт каждая редкость\n"
+        f"/inv — твоя коллекция (общая во всех чатах)\n"
+        f"/trade — обмен карточками с игроком (от {TRADE_MIN_RARITY} и редче)\n"
         f"/donate — поддержать бота звёздами"
     )
 
@@ -258,8 +295,7 @@ async def me(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     points, cards = row
     inv = db.execute(
-        "SELECT card, cnt FROM inventory WHERE chat_id = ? AND user_id = ?",
-        (chat_id, user.id),
+        "SELECT card, cnt FROM collection WHERE user_id = ?", (user.id,)
     ).fetchall()
     unique = len(inv)
     rank = db.execute(
@@ -276,7 +312,8 @@ async def me(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Очки: <b>{points}</b>\n"
         f"Всего карточек: <b>{cards}</b>\n"
         f"Уникальных: <b>{unique}/{TOTAL_CARDS}</b>\n"
-        f"Самая редкая: <b>{html.escape(best)}</b>",
+        f"Самая редкая: <b>{html.escape(best)}</b>\n"
+        f"Твой ID для обмена: <code>{user.id}</code>",
         parse_mode="HTML",
     )
 
@@ -286,6 +323,274 @@ async def points_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for rarity, (_, emoji) in RARITIES.items():
         lines.append(f"{emoji} {rarity}: <b>{POINTS[rarity]}</b>")
     await update.effective_message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+# ---------- коллекция и обмен ----------
+last_trade_offer: dict[int, float] = {}
+
+
+def inv_count(user_id: int, card: str) -> int:
+    row = db.execute(
+        "SELECT cnt FROM collection WHERE user_id = ? AND card = ?", (user_id, card)
+    ).fetchone()
+    return row[0] if row else 0
+
+
+def inv_add(user_id: int, card: str, delta: int):
+    db.execute(
+        """INSERT INTO collection (user_id, card, cnt) VALUES (?, ?, ?)
+           ON CONFLICT(user_id, card) DO UPDATE SET cnt = cnt + excluded.cnt""",
+        (user_id, card, delta),
+    )
+    db.execute("DELETE FROM collection WHERE cnt <= 0")
+
+
+def parse_card(text: str):
+    return ALL_CARDS.get(" ".join(text.split()).lower())
+
+
+def card_label(card: str) -> str:
+    return f"{RARITIES[CARD_RARITY[card]][1]} <b>{html.escape(card)}</b>"
+
+
+def resolve_user(token: str):
+    """@username или числовой ID -> (user_id, имя) среди игроков, которых бот уже видел."""
+    token = token.strip()
+    if token.startswith("@"):
+        row = db.execute(
+            "SELECT user_id, name FROM users WHERE username = ?", (token[1:].lower(),)
+        ).fetchone()
+        return (row[0], row[1]) if row else None
+    if token.isdigit():
+        row = db.execute("SELECT user_id, name FROM users WHERE user_id = ?", (int(token),)).fetchone()
+        return (row[0], row[1]) if row else None
+    return None
+
+
+async def inv_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    rows = db.execute("SELECT card, cnt FROM collection WHERE user_id = ?", (user.id,)).fetchall()
+    if not rows:
+        await update.effective_message.reply_text("Коллекция пуста. Напиши «карточка»!")
+        return
+    have = dict(rows)
+    lines = [f"🗂 <b>Коллекция</b> ({len(have)}/{TOTAL_CARDS}), общая во всех чатах\n"]
+    for rarity in sorted(RARITIES, key=lambda r: RARITIES[r][0]):
+        owned = [(c, have[c]) for c in CARDS[rarity] if c in have]
+        if owned:
+            items = ", ".join(html.escape(c) + (f" ×{n}" if n > 1 else "") for c, n in owned)
+            mark = " 🔄" if rarity in TRADABLE else ""
+            lines.append(f"{RARITIES[rarity][1]} <b>{rarity}</b>{mark}: {items}")
+    lines.append(f"\n🔄 — можно обменивать (от {TRADE_MIN_RARITY} и редче)")
+    await update.effective_message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+def trade_usage() -> str:
+    return (
+        f"🔄 Обмен карточками (только {TRADE_MIN_RARITY} и более редкие)\n\n"
+        "В этом чате: ответь на сообщение игрока командой\n"
+        "/trade Моя карточка | Нужная карточка\n\n"
+        "С игроком из другого чата:\n"
+        "/trade @username Моя карточка | Нужная карточка\n"
+        "(вместо @username можно указать ID игрока из его /me)\n"
+        "Предложение придёт ему в личку бота; ему нужно один раз запустить бота.\n\n"
+        "Пример: /trade @bob Los Bros | Meowl"
+    )
+
+
+async def trade_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+
+    wait = TRADE_COOLDOWN - (time.time() - last_trade_offer.get(user.id, 0))
+    if wait > 0:
+        await msg.reply_text(f"⏳ Следующее предложение можно отправить через {int(wait) + 1} сек.")
+        return
+
+    args_text = (msg.text or "").partition(" ")[2].strip()
+    first, _, rest = args_text.partition(" ")
+    dm = False
+    if first.startswith("@") or first.isdigit():
+        target = resolve_user(first)
+        if not target:
+            await msg.reply_text(
+                "Не нашёл такого игрока. Он должен хотя бы раз написать боту "
+                "или быть в чате, где работает бот. Можно указать его ID из /me."
+            )
+            return
+        dm, cards_text = True, rest
+    else:
+        reply = msg.reply_to_message
+        if not reply or not reply.from_user or reply.from_user.is_bot:
+            await msg.reply_text(trade_usage())
+            return
+        target = (reply.from_user.id, reply.from_user.full_name)
+        cards_text = args_text
+    to_id, to_name = target
+
+    if to_id == user.id:
+        await msg.reply_text("Нельзя обмениваться с самим собой.")
+        return
+    give_part, sep, want_part = cards_text.partition("|")
+    give, want = parse_card(give_part), parse_card(want_part)
+    if not sep or not give or not want:
+        await msg.reply_text(trade_usage() + "\n\nНазвания должны быть точными (список: /inv).")
+        return
+    if give == want:
+        await msg.reply_text("Менять карточку на такую же нет смысла.")
+        return
+    for card in (give, want):
+        if CARD_RARITY[card] not in TRADABLE:
+            await msg.reply_text(
+                f"«{card}» ({CARD_RARITY[card]}) обменивать нельзя: "
+                f"доступны карточки от {TRADE_MIN_RARITY} и более редкие."
+            )
+            return
+    if inv_count(user.id, give) < 1:
+        await msg.reply_text(f"У тебя нет карточки «{give}».")
+        return
+    if inv_count(to_id, want) < 1:
+        await msg.reply_text(f"У {to_name} нет карточки «{want}».")
+        return
+
+    # старые открытые предложения этого игрока закрываем
+    db.execute("UPDATE trades SET status = 'cancelled' WHERE from_id = ? AND status = 'open'", (user.id,))
+    cur = db.execute(
+        "INSERT INTO trades (chat_id, from_id, from_name, to_id, to_name, give, want, status, ts, dm) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+        (chat.id, user.id, user.full_name, to_id, to_name, give, want, int(time.time()), int(dm)),
+    )
+    trade_id = cur.lastrowid
+    db.commit()
+
+    kb = InlineKeyboardMarkup(
+        [[
+            InlineKeyboardButton("✅ Принять", callback_data=f"tr:y:{trade_id}"),
+            InlineKeyboardButton("❌ Отклонить", callback_data=f"tr:n:{trade_id}"),
+        ]]
+    )
+    ttl_min = TRADE_TTL // 60
+    if not dm:
+        await msg.reply_text(
+            f"🔄 <b>Обмен</b>\n\n"
+            f"{html.escape(user.full_name)} отдаёт: {card_label(give)}\n"
+            f"{html.escape(to_name)} отдаёт: {card_label(want)}\n\n"
+            f"{html.escape(to_name)}, принимаешь? Предложение действует {ttl_min} мин.",
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
+        last_trade_offer[user.id] = time.time()
+        return
+
+    try:
+        await context.bot.send_message(
+            to_id,
+            f"🔄 <b>Предложение обмена</b> от {html.escape(user.full_name)}\n\n"
+            f"Ты получишь: {card_label(give)}\n"
+            f"Ты отдашь: {card_label(want)}\n\n"
+            f"Предложение действует {ttl_min} мин.",
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
+    except (Forbidden, BadRequest):
+        db.execute("UPDATE trades SET status = 'cancelled' WHERE id = ?", (trade_id,))
+        db.commit()
+        me_bot = await context.bot.get_me()
+        await msg.reply_text(
+            f"Не могу написать игроку {to_name}: ему нужно один раз открыть бота и нажать Start: "
+            f"https://t.me/{me_bot.username}"
+        )
+        return
+    last_trade_offer[user.id] = time.time()
+    await msg.reply_text(f"📨 Предложение отправлено игроку {to_name}. Я сообщу, когда он ответит.")
+
+
+async def trade_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    user = q.from_user
+    try:
+        _, action, tid = q.data.split(":")
+        tid = int(tid)
+    except ValueError:
+        await q.answer()
+        return
+    row = db.execute(
+        "SELECT from_id, from_name, to_id, to_name, give, want, status, ts, dm FROM trades WHERE id = ?",
+        (tid,),
+    ).fetchone()
+    if not row:
+        await q.answer("Обмен не найден", show_alert=True)
+        return
+    from_id, from_name, to_id, to_name, give, want, status, ts, dm = row
+    if status != "open":
+        await q.answer("Это предложение уже закрыто", show_alert=True)
+        return
+
+    def close(new_status):
+        db.execute("UPDATE trades SET status = ? WHERE id = ?", (new_status, tid))
+        db.commit()
+
+    async def tell_proposer(text):
+        if dm:
+            try:
+                await context.bot.send_message(from_id, text, parse_mode="HTML")
+            except Exception:
+                pass
+
+    if action == "n":
+        if user.id not in (from_id, to_id):
+            await q.answer("Это не твой обмен", show_alert=True)
+            return
+        close("cancelled")
+        await q.answer()
+        await q.edit_message_text(f"❌ Обмен отменён ({html.escape(user.full_name)}).", parse_mode="HTML")
+        if user.id == to_id:
+            await tell_proposer(f"❌ {html.escape(to_name)} отклонил(а) твой обмен: {card_label(give)} ⇄ {card_label(want)}.")
+        return
+
+    # action == "y"
+    if user.id != to_id:
+        await q.answer("Принять может только тот, кому предложили обмен", show_alert=True)
+        return
+    if time.time() - ts > TRADE_TTL:
+        close("expired")
+        await q.answer()
+        await q.edit_message_text("⌛ Предложение обмена устарело.")
+        return
+    if inv_count(from_id, give) < 1 or inv_count(to_id, want) < 1:
+        close("failed")
+        await q.answer()
+        await q.edit_message_text("⚠️ Обмен невозможен: у кого-то из игроков уже нет нужной карточки.")
+        await tell_proposer("⚠️ Обмен не состоялся: у кого-то уже нет нужной карточки.")
+        return
+    try:
+        inv_add(from_id, give, -1)
+        inv_add(to_id, want, -1)
+        inv_add(from_id, want, 1)
+        inv_add(to_id, give, 1)
+        db.execute("UPDATE trades SET status = 'done' WHERE id = ?", (tid,))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    await q.answer("Готово!")
+    if dm:
+        await q.edit_message_text(
+            f"✅ <b>Обмен состоялся!</b>\n\nТы получил(а): {card_label(give)}\nТы отдал(а): {card_label(want)}",
+            parse_mode="HTML",
+        )
+        await tell_proposer(
+            f"✅ <b>{html.escape(to_name)} принял(а) обмен!</b>\n\n"
+            f"Ты получил(а): {card_label(want)}\nТы отдал(а): {card_label(give)}"
+        )
+    else:
+        await q.edit_message_text(
+            f"✅ <b>Обмен состоялся!</b>\n\n"
+            f"{html.escape(from_name)} получил(а): {card_label(want)}\n"
+            f"{html.escape(to_name)} получил(а): {card_label(give)}",
+            parse_mode="HTML",
+        )
 
 
 # ---------- оплата звёздами ----------
@@ -400,6 +705,14 @@ pending_broadcast: dict[int, dict] = {}  # admin_id -> что отправлят
 
 async def track_chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Запоминает каждый чат, где бот что-то увидел, чтобы потом сделать рассылку."""
+    user = update.effective_user
+    if user and not user.is_bot:
+        db.execute(
+            "INSERT INTO users (user_id, username, name) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, name = excluded.name",
+            (user.id, (user.username or "").lower(), user.full_name),
+        )
+        db.commit()
     chat = update.effective_chat
     if not chat:
         return
@@ -410,6 +723,15 @@ async def track_chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
         (chat.id, chat.type, chat.title or chat.full_name or "", int(time.time())),
     )
     db.commit()
+
+
+def private_recipients() -> list[int]:
+    """Только личные чаты с ботом (положительные id): те, кто писал боту, и все игроки из таблицы очков."""
+    rows = db.execute(
+        "SELECT chat_id FROM chats WHERE chat_id > 0 "
+        "UNION SELECT user_id FROM scores WHERE user_id > 0"
+    ).fetchall()
+    return [r[0] for r in rows]
 
 
 async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -435,7 +757,7 @@ async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         job = {"mode": "text", "text": text}
         preview = text
 
-    total = db.execute("SELECT COUNT(*) FROM chats").fetchone()[0]
+    total = len(private_recipients())
     pending_broadcast[user.id] = job
     kb = InlineKeyboardMarkup(
         [[
@@ -444,7 +766,8 @@ async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]]
     )
     await msg.reply_text(
-        f"Разослать в <b>{total}</b> чатов?\n\n{html.escape(preview)}",
+        f"Разослать <b>{total}</b> игрокам в личные сообщения?\n"
+        f"(тем, кто не запускал бота, сообщение не дойдёт)\n\n{html.escape(preview)}",
         parse_mode="HTML",
         reply_markup=kb,
     )
@@ -467,7 +790,7 @@ async def broadcast_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def run_broadcast(context: ContextTypes.DEFAULT_TYPE, admin_id: int, job: dict):
-    chat_ids = [r[0] for r in db.execute("SELECT chat_id FROM chats").fetchall()]
+    chat_ids = private_recipients()
     ok = failed = 0
     for cid in chat_ids:
         for attempt in range(2):
@@ -561,6 +884,9 @@ def main():
     app.add_handler(CommandHandler("top", top))
     app.add_handler(CommandHandler("me", me))
     app.add_handler(CommandHandler("points", points_info))
+    app.add_handler(CommandHandler("inv", inv_cmd))
+    app.add_handler(CommandHandler("trade", trade_cmd))
+    app.add_handler(CallbackQueryHandler(trade_button, pattern=r"^tr:"))
     app.add_handler(CommandHandler("donate", donate_cmd))
     app.add_handler(CommandHandler("paysupport", paysupport))
     app.add_handler(CommandHandler("refund", refund))
