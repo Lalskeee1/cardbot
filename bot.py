@@ -77,7 +77,7 @@ CARDS = {
     "Brainrot God": ["La Vacca Saturno Saturnita", "Los Tralaleritos", "Graipuss Medussi"],
     "Secret": ["La Grande Combinasion", "Garama and Madundung", "Dragon Cannelloni",
                "Capytano Moby", "Carberus", "Los Admins", "Signore Carapace"],
-    "ULTRA": ["La supreme OG", "Strawberry Headless Horseman"],
+    "ULTRA": ["Los OG", "Strawberry Headless Horseman"],
     "OG": ["Strawberry Elephant", "Skibidi Toilet", "Meowl", "John Pork", "Polaroidini"],
 }
 
