@@ -258,7 +258,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"/points — сколько очков даёт каждая редкость\n"
         f"/inv — твоя коллекция (общая во всех чатах)\n"
         f"/trade — обмен карточками с игроком (от {TRADE_MIN_RARITY} и редче)\n"
-        f"/donate — поддержать бота звёздами"
+        f"/donate — поддержать бота звёздами\n"
+        f"/help — подробное объяснение всех команд"
     )
 
 
@@ -316,6 +317,46 @@ async def me(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Твой ID для обмена: <code>{user.id}</code>",
         parse_mode="HTML",
     )
+
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (
+        "📖 <b>Помощь</b>\n\n"
+        "🃏 <b>Карточки</b>\n"
+        f"/card — получить случайную карточку. То же самое делают слова «карточка» и «брейнрот». "
+        f"Пауза между попытками — {COOLDOWN_SECONDS} сек.\n"
+        "/inv — твоя коллекция. Она общая во всех чатах. Карточки, которые можно менять, помечены 🔄.\n"
+        "/points — сколько очков даёт каждая редкость.\n\n"
+        "🏆 <b>Очки и рейтинг</b>\n"
+        "/top — таблица лидеров этого чата.\n"
+        "/me — твоя статистика: место в топе, очки, число карточек, уникальные, самая редкая, твой ID.\n"
+        "Очки начисляются за выпавшие карточки: чем реже, тем больше. "
+        "У каждого чата свой рейтинг.\n\n"
+        "🔄 <b>Обмен</b>\n"
+        f"Менять можно только карточки от {TRADE_MIN_RARITY} и более редкие.\n"
+        "В этом чате: ответь на сообщение игрока командой\n"
+        "<code>/trade Моя карточка | Нужная карточка</code>\n"
+        "С игроком из другого чата:\n"
+        "<code>/trade @username Моя карточка | Нужная карточка</code>\n"
+        "Вместо @username можно указать ID игрока (виден у него в /me). "
+        "Предложение придёт ему в личку бота, ему нужно один раз нажать Start.\n"
+        f"Обмен 1 на 1, предложение действует {TRADE_TTL // 60} мин, названия пишутся точно, как в /inv.\n\n"
+        "🎁 <b>Розыгрыши</b>\n"
+        "Когда админ объявляет розыгрыш, выбей названную карточку первым и забери приз.\n\n"
+        "⭐ <b>Поддержка бота</b>\n"
+        "/donate — пожертвование звёздами Telegram (можно указать сумму: /donate 25).\n"
+        "/paysupport — помощь с оплатой и возвратом.\n"
+    )
+    if update.effective_user.id in ADMIN_IDS:
+        text += (
+            "\n🛠 <b>Для админов</b>\n"
+            "<code>/giveaway Название карточки | Приз</code> — запустить розыгрыш в этом чате.\n"
+            "/stopgiveaway — отменить розыгрыш в этом чате.\n"
+            "/broadcast текст — рассылка игрокам в личные сообщения (в личке с ботом). "
+            "Либо ответь командой /broadcast на своё сообщение, и бот скопирует его.\n"
+            "<code>/refund user_id charge_id</code> — вернуть звёзды за платёж.\n"
+        )
+    await update.effective_message.reply_text(text, parse_mode="HTML")
 
 
 async def points_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -880,6 +921,7 @@ def main():
     app.add_handler(CommandHandler("broadcast", broadcast_cmd))
     app.add_handler(CallbackQueryHandler(broadcast_button, pattern=r"^bc:"))
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("card", give_card))
     app.add_handler(CommandHandler("top", top))
     app.add_handler(CommandHandler("me", me))
