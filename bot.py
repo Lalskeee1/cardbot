@@ -176,11 +176,16 @@ async def give_card(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Очки: <b>+{pts}</b>"
     )
 
+    sent = False
     img = find_image(name)
     if img:
-        with open(img, "rb") as f:
-            await msg.reply_photo(f, caption=caption, parse_mode="HTML")
-    else:
+        try:
+            with open(img, "rb") as f:
+                await msg.reply_photo(f, caption=caption, parse_mode="HTML")
+            sent = True
+        except Exception as e:  # слишком большая картинка, сбой сети и т. п.
+            logging.warning("Не удалось отправить картинку %s: %s", img, e)
+    if not sent:
         await msg.reply_text(caption, parse_mode="HTML")
 
     # Проверка победителя розыгрыша
@@ -264,8 +269,7 @@ async def me(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ).fetchone()[0]
 
     # самая редкая карточка из коллекции
-    order = list(RARITIES)
-    best = max(inv, key=lambda x: order.index(CARD_RARITY.get(x[0], "Common")))[0] if inv else "—"
+    best = min(inv, key=lambda x: RARITIES[CARD_RARITY.get(x[0], "Common")][0])[0] if inv else "—"
 
     await update.effective_message.reply_text(
         f"📊 <b>{html.escape(user.full_name)}</b>\n\n"
@@ -477,6 +481,8 @@ async def run_broadcast(context: ContextTypes.DEFAULT_TYPE, admin_id: int, job: 
                 break
             except RetryAfter as e:
                 await asyncio.sleep(e.retry_after + 1)
+                if attempt == 1:
+                    failed += 1
             except (Forbidden, BadRequest):
                 # бота выгнали / заблокировали — больше не пишем в этот чат
                 db.execute("DELETE FROM chats WHERE chat_id = ?", (cid,))
@@ -536,7 +542,18 @@ async def stop_giveaway(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def main():
-    app = Application.builder().token(TOKEN).build()
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .connect_timeout(30)
+        .read_timeout(30)
+        .write_timeout(30)
+        .pool_timeout(30)
+        .get_updates_connect_timeout(30)
+        .get_updates_read_timeout(30)
+        .get_updates_pool_timeout(30)
+        .build()
+    )
     app.add_handler(TypeHandler(Update, track_chat), group=-1)
     app.add_handler(CommandHandler("broadcast", broadcast_cmd))
     app.add_handler(CallbackQueryHandler(broadcast_button, pattern=r"^bc:"))
@@ -554,7 +571,8 @@ def main():
     app.add_handler(CommandHandler("giveaway", giveaway))
     app.add_handler(CommandHandler("stopgiveaway", stop_giveaway))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
-    app.run_polling()
+    # bootstrap_retries=-1: при проблемах с сетью при старте бот пробует снова, а не падает
+    app.run_polling(bootstrap_retries=-1)
 
 
 if __name__ == "__main__":
