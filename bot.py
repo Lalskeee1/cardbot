@@ -32,7 +32,7 @@ ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
 DB_PATH = os.getenv("DB_PATH", "data.db")
 
 TRIGGER_WORDS = {"карточка", "/card", "брейнрот"}  # слова, на которые бот реагирует
-COOLDOWN_SECONDS = 2  # пауза между попытками у одного человека в одном чате
+COOLDOWN_SECONDS = 25  # пауза между попытками у одного человека в одном чате
 IMAGES_DIR = Path("images")  # сюда кладёшь картинки: images/Tralalero Tralala.png
 TOP_SIZE = 6  # сколько игроков показывать в /top
 
@@ -42,16 +42,17 @@ SUPPORT_CONTACT = os.getenv("SUPPORT_CONTACT", "администратору б�
 
 # Редкости: (шанс в «весах», эмодзи). Чем больше число — тем чаще выпадает.
 RARITIES = {
-    "Common":       (0.5, "⚪"),
-    "Rare":         (9,   "🔵"),
-    "Epic":         (3,   "🟣"),
-    "Legendary":    (20,   "🟡"),
-    "Mythic":       (15,    "🔴"),
+    "Common":       (35.5, "⚪"),
+    "Rare":         (25,   "🔵"),
+    "Epic":         (15,   "🟣"),
+    "Legendary":    (10,   "🟡"),
+    "Mythic":       (6,    "🔴"),
     "Brainrot God": (3.5,  "🌈"),
-    "Secret":       (40,    "⬛"),
-    "ULTRA":        (25,  "💎"),
-    "OG":           (30,  "👑"),
+    "Secret":       (3,    "⬛"),
+    "ULTRA":        (0.5,  "💎"),
+    "OG":           (1.5,  "👑"),
 }
+
 
 # Сколько очков даёт карточка каждой редкости. Меняй как хочешь.
 POINTS = {
