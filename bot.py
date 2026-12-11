@@ -32,9 +32,9 @@ ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
 DB_PATH = os.getenv("DB_PATH", "data.db")
 
 TRIGGER_WORDS = {"карточка", "/card", "брейнрот"}  # слова, на которые бот реагирует
-COOLDOWN_SECONDS = 25  # пауза между попытками у одного человека в одном чате
+COOLDOWN_SECONDS = 2  # пауза между попытками у одного человека в одном чате
 IMAGES_DIR = Path("images")  # сюда кладёшь картинки: images/Tralalero Tralala.png
-TOP_SIZE = 10  # сколько игроков показывать в /top
+TOP_SIZE = 6  # сколько игроков показывать в /top
 
 # ---- Звёзды Telegram (XTR): пожертвования ----
 DONATE_PRESETS = (10, 50, 100)  # кнопки на /donate
