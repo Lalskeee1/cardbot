@@ -1,15 +1,29 @@
 import asyncio
+import hashlib
+import hmac
 import html
 import json
 import logging
 import os
 import random
+import re
 import sqlite3
 import tempfile
+import threading
 import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaDocument, LabeledPrice, Update
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputMediaDocument,
+    LabeledPrice,
+    MenuButtonWebApp,
+    Update,
+    WebAppInfo,
+)
 from telegram.error import BadRequest, Forbidden, RetryAfter
 from telegram.ext import (
     Application,
@@ -22,10 +36,31 @@ from telegram.ext import (
     filters,
 )
 
+def _load_dotenv(path):
+    """Читает файл .env рядом с bot.py (строки вида КЛЮЧ=значение). Нужен для запуска на своём компьютере:
+    на сервере файла .env нет, и бот берёт настройки из переменных окружения хостинга."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key, value = key.strip(), value.strip().strip('"').strip("'")
+                if key:
+                    os.environ.setdefault(key, value)  # переменные окружения важнее файла
+    except OSError:
+        pass
+
+
+_load_dotenv(Path(__file__).resolve().parent / ".env")
+
 # ====== НАСТРОЙКИ ======
 TOKEN = os.getenv("BOT_TOKEN")
 if not TOKEN:
-    raise RuntimeError("Не задана переменная BOT_TOKEN")
+    raise RuntimeError(
+        "Не задана переменная BOT_TOKEN. Задай её в настройках запуска или в файле .env рядом с bot.py"
+    )
 
 # ID админов через запятую (переменная окружения ADMIN_IDS), например: 123456789,987654321
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
@@ -45,15 +80,33 @@ SUPPORT_CONTACT = os.getenv("SUPPORT_CONTACT", "администратору б�
 # Редкости: (шанс в «весах», эмодзи). Чем больше число — тем чаще выпадает.
 RARITIES = {
     "Common":       (35.5, "⚪"),
-    "Rare":         (20,   "🔵"),
-    "Epic":         (14,   "🟣"),
-    "Legendary":    (8,   "🟡"),
-    "Mythic":       (5,    "🔴"),
-    "Brainrot God": (3,  "🌈"),
-    "Secret":       (1,    "⬛"),
-    "ULTRA":        (0.05,  "💎"),
-    "OG":           (0.6,  "👑"),
+    "Rare":         (25,   "🔵"),
+    "Epic":         (15,   "🟣"),
+    "Legendary":    (10,   "🟡"),
+    "Mythic":       (6,    "🔴"),
+    "Brainrot God": (3.5,  "🌈"),
+    "Secret":       (3,    "⬛"),
+    "ULTRA":        (0.5,  "💎"),
+    "OG":           (1.5,  "👑"),
 }
+
+
+def _normalize_rarities(raw: dict) -> dict:
+    """Каждая редкость должна быть записана как (шанс, "эмодзи"). Лишние элементы отбрасываем,
+    а явную ошибку в записи показываем понятным сообщением вместо падения при выдаче карточки."""
+    fixed = {}
+    for name, v in raw.items():
+        ok = isinstance(v, (tuple, list)) and len(v) >= 2 and isinstance(v[0], (int, float)) and isinstance(v[1], str)
+        if not ok:
+            raise RuntimeError(
+                f'RARITIES["{name}"] должна быть записана как (шанс, "эмодзи"), например (3.5, "🔴"), '
+                f"а сейчас там: {v!r}"
+            )
+        fixed[name] = (v[0], v[1])
+    return fixed
+
+
+RARITIES = _normalize_rarities(RARITIES)
 
 # Сколько очков даёт карточка каждой редкости. Меняй как хочешь.
 POINTS = {
@@ -82,6 +135,17 @@ EVENT_LUCK = 2                # во сколько раз вырастает ш
 EVENT_BOOST_FROM = "Legendary"  # шанс растёт у этой редкости и у всех более редких
 EVENT_ANNOUNCE = True         # объявлять начало ивента в группах
 
+# ---- Скорость выбивания, бонус за подписку и платные бусты ----
+SPEED_COOLDOWN = 10           # пауза между попытками при бусте скорости (вместо COOLDOWN_SECONDS)
+BONUS_CHANNEL = os.getenv("BONUS_CHANNEL", "").strip()           # канал для бонуса: @имя или -100… (бот должен быть админом канала)
+BONUS_CHANNEL_URL = os.getenv("BONUS_CHANNEL_URL", "").strip()   # ссылка на канал для кнопки «Подписаться»
+BONUS_MINUTES = 10            # сколько минут действует ускорение за подписку (один раз на игрока)
+BOOST_SHOP = {                # что можно купить за звёзды Telegram
+    "speed": {"title": "Скорость ×2", "stars": 25, "minutes": 30},
+    "luck": {"title": "Удача ×2", "stars": 25, "minutes": 30},
+}
+BIG_RARITIES = {"Secret", "ULTRA", "OG"}  # при выпадении в приложении показываем огромную надпись
+
 # ---- Сохранность данных: резервные копии базы в Telegram ----
 # BACKUP_CHAT_ID — ID приватного канала (или чата), где бот хранит копию базы. Подробнее в инструкции.
 try:
@@ -106,6 +170,15 @@ CARDS = {
     "OG": ["Strawberry Elephant", "Skibidi Toilet", "Meowl", "John Pork", "Polaroidini"],
 }
 
+for _r in RARITIES:
+    if _r not in POINTS:
+        raise RuntimeError(f'Для редкости "{_r}" нет записи в POINTS (очки за карточку)')
+    if not CARDS.get(_r):
+        raise RuntimeError(f'Для редкости "{_r}" нет карточек в CARDS')
+for _r in list(CARDS):
+    if _r not in RARITIES:
+        raise RuntimeError(f'Редкость "{_r}" есть в CARDS, но её нет в RARITIES')
+
 # ========================
 
 logging.basicConfig(level=logging.WARNING)
@@ -121,6 +194,10 @@ db = sqlite3.connect(DB_PATH, check_same_thread=False)
 
 
 def init_db():
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.DatabaseError:
+        pass
     db.execute(
         """CREATE TABLE IF NOT EXISTS scores (
             chat_id INTEGER, user_id INTEGER, name TEXT,
@@ -171,6 +248,22 @@ def init_db():
             "SELECT user_id, '', MAX(name) FROM scores GROUP BY user_id"
         )
         db.execute("INSERT INTO meta (key, value) VALUES ('collection_migrated', '1')")
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS boosts (
+            user_id INTEGER, kind TEXT, until REAL,
+            PRIMARY KEY (user_id, kind))"""
+    )
+    db.execute("CREATE TABLE IF NOT EXISTS bonus_claims (user_id INTEGER PRIMARY KEY, ts INTEGER)")
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS contests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT, chat_id INTEGER, prize TEXT,
+            start_ts INTEGER, end_ts INTEGER, status TEXT, admin_id INTEGER)"""
+    )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS contest_scores (
+            contest_id INTEGER, user_id INTEGER, name TEXT, points INTEGER DEFAULT 0, updated_ts INTEGER,
+            PRIMARY KEY (contest_id, user_id))"""
+    )
     db.commit()
 
 
@@ -200,7 +293,7 @@ def save_roll(chat_id: int, user_id: int, name: str, card: str, points: int):
 def event_weights() -> dict:
     """Веса редкостей во время ивента. Шанс выпадения редких (от EVENT_BOOST_FROM и реже) вырастает
     ровно в EVENT_LUCK раз, а у остальных редкостей пропорционально уменьшается."""
-    base = {r: w for r, (w, _) in RARITIES.items()}
+    base = {r: v[0] for r, v in RARITIES.items()}
     threshold = RARITIES[EVENT_BOOST_FROM][0]
     boosted = {r for r, w in base.items() if w <= threshold}
     w_boost = sum(base[r] for r in boosted)
@@ -210,8 +303,9 @@ def event_weights() -> dict:
     return {r: (w * k if r in boosted else w) for r, w in base.items()}
 
 
-def roll_card():
-    weights_by_rarity = event_weights() if event_info()[0] else {r: w for r, (w, _) in RARITIES.items()}
+def roll_card(user_id=None):
+    luck = event_info()[0] or (user_id is not None and boost_active(user_id, "luck"))
+    weights_by_rarity = event_weights() if luck else {r: v[0] for r, v in RARITIES.items()}
     names = list(RARITIES)
     weights = [weights_by_rarity[r] for r in names]
     rarity = random.choices(names, weights=weights, k=1)[0]
@@ -226,32 +320,148 @@ def find_image(name: str):
     return None
 
 
+# ---------- бусты, бонус за подписку, конкурсы и выпадение ----------
+def boost_until(user_id: int, kind: str, conn=None) -> float:
+    row = (conn if conn is not None else db).execute(
+        "SELECT until FROM boosts WHERE user_id = ? AND kind = ?", (user_id, kind)
+    ).fetchone()
+    return float(row[0]) if row else 0.0
+
+
+def boost_active(user_id: int, kind: str, conn=None) -> bool:
+    return boost_until(user_id, kind, conn) > time.time()
+
+
+def add_boost(user_id: int, kind: str, seconds: int) -> float:
+    until = max(time.time(), boost_until(user_id, kind)) + seconds
+    db.execute(
+        "INSERT INTO boosts (user_id, kind, until) VALUES (?, ?, ?) "
+        "ON CONFLICT(user_id, kind) DO UPDATE SET until = excluded.until",
+        (user_id, kind, until),
+    )
+    db.commit()
+    backup_state["dirty"] = True
+    return until
+
+
+def cooldown_for(user_id: int, conn=None) -> int:
+    return SPEED_COOLDOWN if boost_active(user_id, "speed", conn) else COOLDOWN_SECONDS
+
+
+def parse_duration(text: str) -> int:
+    """'3d', '12h', '90m', '1d12h' (также д, ч, м) -> секунды."""
+    units = {"d": 86400, "д": 86400, "h": 3600, "ч": 3600, "m": 60, "м": 60}
+    return sum(int(n) * units[u] for n, u in re.findall(r"(\d+)\s*([dдhчmм])", text.lower()))
+
+
+def contest_add(chat_id: int, user_id: int, name: str, pts: int, now: float):
+    rows = db.execute(
+        "SELECT id FROM contests WHERE status = 'active' AND start_ts <= ? AND end_ts > ? "
+        "AND (scope = 'global' OR chat_id = ?)",
+        (now, now, chat_id),
+    ).fetchall()
+    for (cid,) in rows:
+        db.execute(
+            "INSERT INTO contest_scores (contest_id, user_id, name, points, updated_ts) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(contest_id, user_id) DO UPDATE SET name = excluded.name, "
+            "points = points + excluded.points, updated_ts = excluded.updated_ts",
+            (cid, user_id, name, pts, int(now)),
+        )
+    if rows:
+        db.commit()
+
+
+def active_contests(chat_id: int, conn=None) -> list:
+    """Активные конкурсы для чата: сначала конкурс самого чата, потом общий."""
+    c = conn if conn is not None else db
+    rows = c.execute(
+        "SELECT id, scope, chat_id, prize, start_ts, end_ts FROM contests "
+        "WHERE status = 'active' AND end_ts > ? AND (scope = 'global' OR chat_id = ?) "
+        "ORDER BY scope = 'global', end_ts",
+        (time.time(), chat_id),
+    ).fetchall()
+    return [{"id": r[0], "scope": r[1], "chat_id": r[2], "prize": r[3], "start": r[4], "end": r[5]} for r in rows]
+
+
+def contest_top(contest_id: int, limit: int = 10, conn=None) -> list:
+    c = conn if conn is not None else db
+    return c.execute(
+        "SELECT user_id, name, points FROM contest_scores WHERE contest_id = ? "
+        "ORDER BY points DESC, updated_ts ASC LIMIT ?",
+        (contest_id, limit),
+    ).fetchall()
+
+
+async def claim_bonus(bot, user_id: int) -> dict:
+    """Ускорение на BONUS_MINUTES минут за подписку на канал (один раз на игрока)."""
+    if not BONUS_CHANNEL:
+        return {"ok": False, "error": "Бонус за подписку пока не настроен."}
+    if db.execute("SELECT 1 FROM bonus_claims WHERE user_id = ?", (user_id,)).fetchone():
+        return {"ok": False, "error": "Ты уже получал(а) этот бонус."}
+    channel = int(BONUS_CHANNEL) if BONUS_CHANNEL.lstrip("-").isdigit() else BONUS_CHANNEL
+    try:
+        member = await bot.get_chat_member(channel, user_id)
+    except Exception as e:
+        logging.warning("Проверка подписки не удалась: %s", e)
+        return {"ok": False, "error": "Не получилось проверить подписку. Попробуй позже."}
+    status = str(getattr(member, "status", ""))
+    subscribed = status in ("member", "administrator", "creator") or (
+        status == "restricted" and getattr(member, "is_member", False)
+    )
+    if not subscribed:
+        return {"ok": False, "not_subscribed": True,
+                "error": "Подписка не найдена. Подпишись на канал и нажми «Проверить» ещё раз."}
+    until = add_boost(user_id, "speed", BONUS_MINUTES * 60)
+    db.execute("INSERT OR IGNORE INTO bonus_claims (user_id, ts) VALUES (?, ?)", (user_id, int(time.time())))
+    db.commit()
+    return {"ok": True, "minutes": BONUS_MINUTES, "seconds": int(until - time.time())}
+
+
+def do_roll(chat_id: int, user_id: int, name: str) -> dict:
+    """Одна попытка выбить карточку (общая для бота и приложения). Вызывать только из потока бота."""
+    now = time.time()
+    key = (chat_id, user_id)
+    cd = cooldown_for(user_id)
+    wait = cd - (now - last_try.get(key, 0))
+    if wait > 0:
+        return {"wait": wait, "cooldown": cd}
+    last_try[key] = now
+    luck_boost = boost_active(user_id, "luck")
+    rarity, card = roll_card(user_id)
+    pts = POINTS[rarity]
+    save_roll(chat_id, user_id, name, card, pts)
+    contest_add(chat_id, user_id, name, pts, now)
+    gw = giveaways.get(chat_id)
+    won = giveaways.pop(chat_id) if gw and gw["card"] == card else None
+    return {
+        "rarity": rarity, "card": card, "points": pts, "event": event_info()[0],
+        "luck_boost": luck_boost, "speed_boost": cd < COOLDOWN_SECONDS, "cooldown": cd, "giveaway": won,
+    }
+
+
 async def give_card(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
-    key = (chat.id, user.id)
 
-    now = time.time()
-    wait = COOLDOWN_SECONDS - (now - last_try.get(key, 0))
-    if wait > 0:
-        await msg.reply_text(f"⏳ Подожди ещё {int(wait) + 1} сек.")
+    res = do_roll(chat.id, user.id, user.full_name)
+    if "wait" in res:
+        await msg.reply_text(f"⏳ Подожди ещё {int(res['wait']) + 1} сек.")
         return
-    last_try[key] = now
-
-    rarity, name = roll_card()
+    rarity, name, pts = res["rarity"], res["card"], res["points"]
     emoji = RARITIES[rarity][1]
-    pts = POINTS[rarity]
-    save_roll(chat.id, user.id, user.full_name, name, pts)
 
     caption = (
         f"{emoji} {html.escape(user.first_name)} получил карточку!\n\n"
         f"<b>{name}</b>\nРедкость: <b>{rarity}</b>\n"
         f"Очки: <b>+{pts}</b>"
     )
-
-    if event_info()[0]:
+    if res["event"]:
         caption += f"\n🔥 Ивент: шанс редких ×{EVENT_LUCK}"
+    if res["luck_boost"]:
+        caption += f"\n🍀 Твоя удача ×{EVENT_LUCK}"
+    if res["speed_boost"]:
+        caption += f"\n⚡ Ускорение: пауза {SPEED_COOLDOWN} сек."
 
     sent = False
     img = find_image(name)
@@ -265,10 +475,9 @@ async def give_card(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not sent:
         await msg.reply_text(caption, parse_mode="HTML")
 
-    # Проверка победителя розыгрыша
-    gw = giveaways.get(chat.id)
-    if gw and gw["card"] == name:
-        del giveaways[chat.id]
+    # Победитель розыгрыша «выбей карточку первым»
+    gw = res["giveaway"]
+    if gw:
         await msg.reply_text(
             f"🏆 {user.mention_html()} выбил(а) <b>{html.escape(name)}</b> "
             f"и выигрывает: <b>{html.escape(gw['prize'])}</b>!\n"
@@ -302,6 +511,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"/inv — твоя коллекция (общая во всех чатах)\n"
         f"/trade — обмен карточками с игроком\n"
         f"/event — ивент удачи\n"
+        f"/app — мини-приложение\n"
+        f"/boost — бусты: скорость и удача за звёзды\n"
+        f"/bonus — бонус за подписку на канал\n"
+        f"/contest — конкурс по очкам\n"
         f"/donate — поддержать бота звёздами\n"
         f"/help — подробное объяснение всех команд"
     )
@@ -387,6 +600,13 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🔥 <b>Ивенты</b>\n"
         f"Каждые {fmt_minutes(EVENT_PERIOD_MIN)} на {fmt_minutes(EVENT_DURATION_MIN)} включается ивент: "
         f"шанс карточек {EVENT_BOOST_FROM} и более редких ×{EVENT_LUCK}. /event — когда следующий.\n\n"
+        "🎮 <b>Мини-приложение</b>\n"
+        "/app — открыть приложение: выбивай карточки с анимацией, меняйся, смотри коллекцию и рейтинг.\n\n"
+        "⚡ <b>Бусты</b>\n"
+        f"/boost — купить за звёзды ускорение (пауза {SPEED_COOLDOWN} сек. вместо {COOLDOWN_SECONDS}) или личную удачу ×{EVENT_LUCK}.\n"
+        f"/bonus — ускорение на {BONUS_MINUTES} мин. бесплатно за подписку на наш канал (один раз).\n\n"
+        "🏁 <b>Конкурс очков</b>\n"
+        "/contest — кто за срок конкурса наберёт больше всего очков, тот получает приз. Показывает таблицу и время.\n\n"
         "🎁 <b>Розыгрыши</b>\n"
         "Когда админ объявляет розыгрыш, выбей названную карточку первым и забери приз.\n\n"
         "⭐ <b>Поддержка бота</b>\n"
@@ -404,6 +624,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "<code>/give @username Название | 3</code> — выдать карточки. Можно ответом на сообщение: "
             "<code>/give Название | 3</code>; без игрока карточка выдаётся тебе.\n"
             "<code>/event start 30</code> — запустить ивент вручную на 30 мин.\n"
+            "<code>/contest 3d | Приз</code> — запустить конкурс очков (в группе для этого чата, в личке с ботом для всех чатов). "
+            "/stopcontest — отменить.\n"
             "/backup — прислать файл базы (в личке). /restore — ответом на файл базы восстановить данные.\n"
         )
     await update.effective_message.reply_text(text, parse_mode="HTML")
@@ -411,8 +633,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def points_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = ["💰 <b>Очки за карточки</b>\n"]
-    for rarity, (_, emoji) in RARITIES.items():
-        lines.append(f"{emoji} {rarity}: <b>{POINTS[rarity]}</b>")
+    for rarity, v in RARITIES.items():
+        lines.append(f"{v[1]} {rarity}: <b>{POINTS[rarity]}</b>")
     await update.effective_message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
@@ -914,6 +1136,201 @@ async def give_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
 
 
+# ---------- конкурсы по очкам ----------
+async def announce_groups(bot, text: str):
+    ids = [r[0] for r in db.execute("SELECT chat_id FROM chats WHERE chat_id < 0").fetchall()]
+    for cid in ids:
+        try:
+            await bot.send_message(cid, text, parse_mode="HTML")
+        except RetryAfter as e:
+            await asyncio.sleep(e.retry_after + 1)
+        except (Forbidden, BadRequest):
+            db.execute("DELETE FROM chats WHERE chat_id = ?", (cid,))
+            db.commit()
+        except Exception:
+            pass
+        await asyncio.sleep(0.06)
+
+
+def contest_text(c: dict) -> str:
+    left = fmt_secs(c["end"] - time.time())
+    where = "во всех чатах" if c["scope"] == "global" else "в этом чате"
+    lines = [
+        f"🏁 <b>Конкурс очков</b> ({where})",
+        f"Приз: <b>{html.escape(c['prize'])}</b>",
+        f"Осталось: <b>{left}</b>",
+        "Побеждает тот, кто наберёт больше всего очков за это время. Очки считаются только с начала конкурса.",
+        "",
+    ]
+    top_rows = contest_top(c["id"], 10)
+    if not top_rows:
+        lines.append("Пока никто не набрал очков. Напиши «карточка»!")
+    for i, (_, name, pts) in enumerate(top_rows):
+        lines.append(f"{['🥇', '🥈', '🥉'][i] if i < 3 else str(i + 1) + '.'} {html.escape(name or 'Игрок')} — <b>{pts}</b> очк.")
+    return "\n".join(lines)
+
+
+async def contest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/contest — показать конкурс. Админ: /contest 3d | Приз — запустить (в группе: для этого чата; в личке с ботом: для всех чатов)."""
+    msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    args_text = (msg.text or "").partition(" ")[2].strip()
+    if not args_text:
+        found = active_contests(chat.id)
+        if not found:
+            await msg.reply_text("Сейчас конкурса очков нет.")
+            return
+        for c in found:
+            await msg.reply_text(contest_text(c), parse_mode="HTML")
+        return
+    if user.id not in ADMIN_IDS:
+        return
+    dur_part, sep, prize = args_text.partition("|")
+    secs, prize = parse_duration(dur_part), prize.strip()
+    if not sep or not prize or secs < 60:
+        await msg.reply_text(
+            "Формат: /contest срок | Приз\n"
+            "Срок: 3d (дни), 12h (часы), 90m (минуты) или вместе: 1d12h.\n"
+            "Пример: /contest 3d | Секретный брейнрот в Steal a Brainrot\n"
+            "В группе конкурс идёт для этого чата, в личке с ботом для всех чатов сразу."
+        )
+        return
+    scope = "global" if chat.type == "private" else "chat"
+    target_chat = None if scope == "global" else chat.id
+    if any(c["scope"] == scope for c in active_contests(chat.id)):
+        await msg.reply_text("Такой конкурс уже идёт. Сначала останови его: /stopcontest")
+        return
+    now = int(time.time())
+    db.execute(
+        "INSERT INTO contests (scope, chat_id, prize, start_ts, end_ts, status, admin_id) VALUES (?, ?, ?, ?, ?, 'active', ?)",
+        (scope, target_chat, prize, now, now + secs, user.id),
+    )
+    db.commit()
+    c = active_contests(chat.id)
+    c = next(x for x in c if x["scope"] == scope)
+    announce = (
+        f"🏁 <b>СТАРТ КОНКУРСА!</b>\nКто наберёт больше всего очков за {fmt_secs(secs)}, получает приз:\n"
+        f"🎁 <b>{html.escape(prize)}</b>\nПиши «карточка» и поднимайся в таблице! Таблица: /contest"
+    )
+    await msg.reply_text(announce, parse_mode="HTML")
+    if scope == "global":
+        asyncio.create_task(announce_groups(context.bot, announce))
+
+
+async def stopcontest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat, user = update.effective_chat, update.effective_user
+    if user.id not in ADMIN_IDS:
+        return
+    scope = "global" if chat.type == "private" else "chat"
+    n = db.execute(
+        "UPDATE contests SET status = 'cancelled' WHERE status = 'active' AND scope = ? AND (scope = 'global' OR chat_id = ?)",
+        (scope, chat.id),
+    ).rowcount
+    db.commit()
+    await update.effective_message.reply_text("Конкурс отменён." if n else "Активного конкурса нет.")
+
+
+async def finish_contests(bot):
+    now = time.time()
+    rows = db.execute(
+        "SELECT id, scope, chat_id, prize, admin_id FROM contests WHERE status = 'active' AND end_ts <= ?", (now,)
+    ).fetchall()
+    for cid, scope, chat_id, prize, admin_id in rows:
+        top3 = contest_top(cid, 3)
+        db.execute("UPDATE contests SET status = 'done' WHERE id = ?", (cid,))
+        db.commit()
+        if top3:
+            medals = ["🥇", "🥈", "🥉"]
+            lines = [f"{medals[i]} {html.escape(n or 'Игрок')} — {p} очк." for i, (_, n, p) in enumerate(top3)]
+            text = (
+                f"🏁 <b>Конкурс завершён!</b>\nПобедитель: <b>{html.escape(top3[0][1] or 'Игрок')}</b> "
+                f"({top3[0][2]} очк.)\n🎁 Приз: <b>{html.escape(prize)}</b>\n\n" + "\n".join(lines)
+            )
+        else:
+            text = f"🏁 Конкурс завершён, но никто не набрал очков. Приз «{html.escape(prize)}» остаётся.\n"
+        if scope == "chat":
+            try:
+                await bot.send_message(chat_id, text, parse_mode="HTML")
+            except Exception:
+                pass
+        else:
+            await announce_groups(bot, text)
+        if top3:
+            uid, name, pts = top3[0]
+            row = db.execute("SELECT username FROM users WHERE user_id = ?", (uid,)).fetchone()
+            uname = f"@{row[0]}" if row and row[0] else "без username"
+            try:
+                await bot.send_message(
+                    admin_id,
+                    f"🏁 Конкурс завершён. Победитель: {name} ({uname}, id {uid}), {pts} очк.\nПриз: {prize}",
+                )
+            except Exception:
+                pass
+
+
+async def contest_loop(app):
+    while True:
+        try:
+            await finish_contests(app.bot)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception("contest_loop")
+        await asyncio.sleep(30)
+
+
+# ---------- бонус за подписку и покупка бустов за звёзды ----------
+def boost_desc(kind: str) -> str:
+    if kind == "speed":
+        return f"пауза между карточками {SPEED_COOLDOWN} сек. вместо {COOLDOWN_SECONDS}"
+    return f"шанс карточек {EVENT_BOOST_FROM} и более редких ×{EVENT_LUCK}"
+
+
+async def bonus_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg, user = update.effective_message, update.effective_user
+    if not BONUS_CHANNEL:
+        await msg.reply_text("Бонус за подписку пока не настроен.")
+        return
+    res = await claim_bonus(context.bot, user.id)
+    if res["ok"]:
+        await msg.reply_text(f"⚡ Спасибо за подписку! Ускорение на {res['minutes']} мин.: пауза {SPEED_COOLDOWN} сек.")
+        return
+    text = res["error"]
+    if res.get("not_subscribed") and BONUS_CHANNEL_URL:
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("📣 Открыть канал", url=BONUS_CHANNEL_URL)]])
+        await msg.reply_text(text, reply_markup=kb)
+    else:
+        await msg.reply_text(text)
+
+
+async def boost_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    now = time.time()
+    lines = ["⚡ <b>Бусты</b>\n"]
+    for kind, info in BOOST_SHOP.items():
+        left = boost_until(user.id, kind) - now
+        state = f"активен ещё {fmt_secs(left)}" if left > 0 else "не активен"
+        lines.append(f"• <b>{info['title']}</b> — {boost_desc(kind)}. {info['minutes']} мин. за {info['stars']} ⭐ ({state})")
+    if BONUS_CHANNEL:
+        lines.append(f"\n🎁 Подпишись на канал и получи ускорение на {BONUS_MINUTES} мин. бесплатно: /bonus")
+    kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(f"{i['title']} — {i['stars']} ⭐", callback_data=f"bst:{k}")] for k, i in BOOST_SHOP.items()]
+    )
+    await update.effective_message.reply_text("\n".join(lines), parse_mode="HTML", reply_markup=kb)
+
+
+async def boost_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    kind = q.data.split(":")[1]
+    info = BOOST_SHOP.get(kind)
+    if not info:
+        return
+    await send_stars_invoice(
+        update, context, info["title"], f"{boost_desc(kind)}, {info['minutes']} мин.",
+        f"boost:{kind}", info["stars"],
+    )
+
+
 # ---------- ивенты удачи ----------
 event_override_until = 0.0  # ручной запуск ивента админом
 
@@ -1176,14 +1593,29 @@ async def backup_loop(app):
 
 
 async def on_startup(app):
+    runtime["bot"], runtime["loop"] = app.bot, asyncio.get_running_loop()
+    start_webapp()
+    if WEBAPP_URL:
+        try:  # кнопка «Играть» в личке с ботом
+            await app.bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Играть", web_app=WebAppInfo(url=WEBAPP_URL))
+            )
+        except Exception as e:
+            logging.warning("Не удалось поставить кнопку меню: %s", e)
     await init_backup(app.bot)
     background_tasks.append(asyncio.create_task(event_loop(app)))
     background_tasks.append(asyncio.create_task(backup_loop(app)))
+    background_tasks.append(asyncio.create_task(contest_loop(app)))
 
 
 async def on_stop(app):
     for t in background_tasks:
         t.cancel()
+    if webapp_server:
+        try:
+            await asyncio.wait_for(asyncio.to_thread(webapp_server.shutdown), 5)
+        except Exception:
+            pass
     try:
         await asyncio.wait_for(do_backup(app.bot), 20)  # последняя копия перед выключением
     except Exception as e:
@@ -1298,15 +1730,23 @@ async def on_paid(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
     user = update.effective_user
     sp = msg.successful_payment
-    kind = "donate"
+    payload = sp.invoice_payload or ""
+    boost_kind = payload.split(":", 1)[1] if payload.startswith("boost:") else None
+    shop_item = BOOST_SHOP.get(boost_kind) if boost_kind else None
+    kind = f"boost_{boost_kind}" if shop_item else "donate"
 
     db.execute(
         "INSERT INTO payments (user_id, name, kind, amount, charge_id, ts) VALUES (?, ?, ?, ?, ?, ?)",
         (user.id, user.full_name, kind, sp.total_amount, sp.telegram_payment_charge_id, int(time.time())),
     )
     db.commit()
+    backup_state["dirty"] = True
 
-    await msg.reply_text(f"💛 Спасибо за поддержку: {sp.total_amount} ⭐!")
+    if shop_item and sp.total_amount >= shop_item["stars"]:
+        add_boost(user.id, boost_kind, shop_item["minutes"] * 60)
+        await msg.reply_text(f"✅ {shop_item['title']} активирован на {shop_item['minutes']} мин.: {boost_desc(boost_kind)}.")
+    else:
+        await msg.reply_text(f"💛 Спасибо за поддержку: {sp.total_amount} ⭐!")
 
     for admin in ADMIN_IDS:
         try:
@@ -1464,6 +1904,606 @@ async def run_broadcast(context: ContextTypes.DEFAULT_TYPE, admin_id: int, job: 
         pass
 
 
+# ---------- мини-приложение (веб-сервер внутри бота) ----------
+WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")   # публичный HTTPS-адрес приложения
+WEBAPP_DIRECT_LINK = os.getenv("WEBAPP_DIRECT_LINK", "").strip()  # https://t.me/<бот>/<имя_приложения>, чтобы открывать из групп
+WEBAPP_PORT = (os.getenv("PORT") or os.getenv("WEBAPP_PORT") or "").strip()
+WEBAPP_DEV_USER_ID = os.getenv("WEBAPP_DEV_USER_ID", "").strip()  # ТОЛЬКО для проверки на своём компьютере
+WEBAPP_DIR = Path(__file__).resolve().parent / "webapp"
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+webapp_server = None
+
+
+def verify_init_data(init_data: str, token: str, max_age: int = 86400):
+    """Проверяет подпись данных, которые Telegram передаёт мини-приложению. Возвращает данные игрока или None."""
+    if not init_data:
+        return None
+    try:
+        data = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+    except ValueError:
+        return None
+    their_hash = data.pop("hash", None)
+    if not their_hash:
+        return None
+    check = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    mine = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(mine, their_hash):
+        return None
+    try:
+        if time.time() - int(data.get("auth_date", "0")) > max_age:
+            return None
+        user = json.loads(data.get("user", ""))
+    except ValueError:
+        return None
+    return user if isinstance(user, dict) and "id" in user else None
+
+
+runtime = {"bot": None, "loop": None}  # сюда on_startup кладёт бота и цикл событий для запросов из приложения
+
+
+def web_chats(conn, user_id: int, chat_id=None) -> list:
+    chats = [{"id": user_id, "title": "Личный зачёт", "private": True}]
+    for cid, title in conn.execute(
+        "SELECT s.chat_id, COALESCE(c.title, '') FROM scores s LEFT JOIN chats c ON c.chat_id = s.chat_id "
+        "WHERE s.user_id = ? AND s.chat_id < 0 ORDER BY s.points DESC",
+        (user_id,),
+    ).fetchall():
+        chats.append({"id": cid, "title": title or f"Чат {cid}"})
+    if chat_id is not None and chat_id < 0 and all(c["id"] != chat_id for c in chats):
+        row = conn.execute("SELECT title FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
+        if row:
+            chats.append({"id": chat_id, "title": row[0] or f"Чат {chat_id}"})
+    return chats
+
+
+def web_contest(conn, roll_chat: int, user_id: int):
+    found = active_contests(roll_chat, conn)
+    if not found:
+        return None
+    c = found[0]
+    top5 = contest_top(c["id"], 5, conn)
+    mine = conn.execute(
+        "SELECT points FROM contest_scores WHERE contest_id = ? AND user_id = ?", (c["id"], user_id)
+    ).fetchone()
+    my_points = mine[0] if mine else 0
+    rank = None
+    if mine:
+        rank = conn.execute(
+            "SELECT COUNT(*) + 1 FROM contest_scores WHERE contest_id = ? AND points > ?", (c["id"], my_points)
+        ).fetchone()[0]
+    return {
+        "scope": c["scope"], "prize": c["prize"], "seconds": max(0, int(c["end"] - time.time())),
+        "top": [{"rank": i + 1, "name": n or "Игрок", "points": p, "me": u == user_id} for i, (u, n, p) in enumerate(top5)],
+        "me": {"points": my_points, "rank": rank},
+    }
+
+
+def web_me(conn, user_id: int, chat_id=None) -> dict:
+    total_w = sum(v[0] for v in RARITIES.values())
+    have = dict(conn.execute("SELECT card, cnt FROM collection WHERE user_id = ?", (user_id,)).fetchall())
+    cards = []
+    for rarity in sorted(RARITIES, key=lambda r: RARITIES[r][0]):  # сначала самые редкие
+        for name in CARDS[rarity]:
+            img = find_image(name)
+            cards.append({
+                "name": name, "rarity": rarity, "emoji": RARITIES[rarity][1],
+                "count": have.get(name, 0), "image": img.name if img else None,
+                "tradable": rarity in TRADABLE,
+            })
+    pts, rolled = conn.execute(
+        "SELECT COALESCE(SUM(points), 0), COALESCE(SUM(cards), 0) FROM scores WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    chat = None
+    if chat_id is not None:
+        row = conn.execute(
+            "SELECT points, cards FROM scores WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)
+        ).fetchone()
+        if row:
+            rank = conn.execute(
+                "SELECT COUNT(*) + 1 FROM scores WHERE chat_id = ? AND points > ?", (chat_id, row[0])
+            ).fetchone()[0]
+            chat = {"id": chat_id, "points": row[0], "cards": row[1], "rank": rank}
+    chats = web_chats(conn, user_id, chat_id)
+    roll_chat = chat_id if chat_id is not None and any(c["id"] == chat_id for c in chats) else user_id
+    cd = cooldown_for(user_id, conn)
+    wait = max(0.0, cd - (time.time() - last_try.get((roll_chat, user_id), 0)))
+    active, secs = event_info()
+    now = time.time()
+    return {
+        "user_id": user_id,
+        "event": {
+            "active": active, "seconds": secs, "luck": EVENT_LUCK, "boost_from": EVENT_BOOST_FROM,
+            "period_min": EVENT_PERIOD_MIN, "duration_min": EVENT_DURATION_MIN,
+        },
+        "stats": {
+            "points": pts, "rolled": rolled, "unique": sum(1 for n in have.values() if n > 0),
+            "catalog": TOTAL_CARDS, "chat": chat,
+        },
+        "roll": {"chat": roll_chat, "wait": wait, "cooldown": cd, "normal_cooldown": COOLDOWN_SECONDS,
+                 "cooldown_boost": SPEED_COOLDOWN},
+        "chats": chats,
+        "boosts": {k: max(0, int(boost_until(user_id, k, conn) - now)) for k in BOOST_SHOP},
+        "bonus": {
+            "configured": bool(BONUS_CHANNEL), "url": BONUS_CHANNEL_URL, "minutes": BONUS_MINUTES,
+            "claimed": bool(conn.execute("SELECT 1 FROM bonus_claims WHERE user_id = ?", (user_id,)).fetchone()),
+        },
+        "shop": [
+            {"kind": k, "title": i["title"], "stars": i["stars"], "minutes": i["minutes"], "desc": boost_desc(k)}
+            for k, i in BOOST_SHOP.items()
+        ],
+        "contest": web_contest(conn, roll_chat, user_id),
+        "rarities": [
+            {"name": r, "emoji": v[1], "points": POINTS[r], "chance": round(v[0] / total_w * 100, 2),
+             "tradable": r in TRADABLE, "big": r in BIG_RARITIES}
+            for r, v in RARITIES.items()
+        ],
+        "cards": cards,
+    }
+
+
+def web_top(conn, user_id: int, chat_id=None, limit: int = 20) -> dict:
+    scope = "global"
+    if chat_id is not None and conn.execute(
+        "SELECT 1 FROM scores WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)
+    ).fetchone():
+        scope = "chat"  # смотреть рейтинг чата можно только тем, кто в нём играл
+    if scope == "chat":
+        rows = conn.execute(
+            "SELECT user_id, name, points, cards FROM scores WHERE chat_id = ? "
+            "ORDER BY points DESC, cards DESC LIMIT ?", (chat_id, limit),
+        ).fetchall()
+        mine = conn.execute(
+            "SELECT points FROM scores WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)
+        ).fetchone()
+        my_rank = conn.execute(
+            "SELECT COUNT(*) + 1 FROM scores WHERE chat_id = ? AND points > ?", (chat_id, mine[0])
+        ).fetchone()[0]
+    else:
+        rows = conn.execute(
+            "SELECT user_id, MAX(name), SUM(points) AS p, SUM(cards) AS c FROM scores "
+            "GROUP BY user_id ORDER BY p DESC, c DESC LIMIT ?", (limit,),
+        ).fetchall()
+        mine = conn.execute(
+            "SELECT COALESCE(SUM(points), 0) FROM scores WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        my_rank = conn.execute(
+            "SELECT COUNT(*) + 1 FROM (SELECT SUM(points) AS p FROM scores GROUP BY user_id) WHERE p > ?",
+            (mine[0],),
+        ).fetchone()[0]
+    return {
+        "scope": scope, "chat_id": chat_id if scope == "chat" else None,
+        "rows": [
+            {"rank": i + 1, "name": r[1] or "Игрок", "points": r[2], "cards": r[3], "me": r[0] == user_id}
+            for i, r in enumerate(rows)
+        ],
+        "me": {"rank": my_rank, "points": mine[0]},
+    }
+
+
+def tradable_cards_of(conn, user_id: int) -> list:
+    rows = conn.execute("SELECT card, cnt FROM collection WHERE user_id = ? AND cnt > 0", (user_id,)).fetchall()
+    out = []
+    for card, cnt in rows:
+        rarity = CARD_RARITY.get(card)
+        if rarity in TRADABLE:
+            img = find_image(card)
+            out.append({"name": card, "rarity": rarity, "emoji": RARITIES[rarity][1], "count": cnt,
+                        "image": img.name if img else None})
+    return sorted(out, key=lambda c: (RARITIES[c["rarity"]][0], c["name"]))
+
+
+def web_players(conn, user_id: int, q: str = "") -> list:
+    q = (q or "").strip()
+    if not q:  # игроки из тех же чатов
+        rows = conn.execute(
+            "SELECT s2.user_id, MAX(s2.name), SUM(s2.points) AS p FROM scores s1 JOIN scores s2 ON s1.chat_id = s2.chat_id "
+            "WHERE s1.user_id = ? AND s2.user_id != ? AND s1.chat_id < 0 GROUP BY s2.user_id ORDER BY p DESC LIMIT 30",
+            (user_id, user_id),
+        ).fetchall()
+        cands = []
+        for uid, name, _ in rows:
+            u = conn.execute("SELECT username FROM users WHERE user_id = ?", (uid,)).fetchone()
+            cands.append((uid, name or "Игрок", u[0] if u and u[0] else ""))
+    else:
+        needle = q.lstrip("@").casefold()
+        cands = [
+            (uid, name or "Игрок", un or "")
+            for uid, name, un in conn.execute(
+                "SELECT user_id, name, username FROM users WHERE user_id != ? LIMIT 3000", (user_id,)
+            ).fetchall()
+            if needle == str(uid) or needle in (name or "").casefold() or needle in (un or "").casefold()
+        ][:30]
+    return [
+        {"id": uid, "name": name, "username": un, "tradable": len(tradable_cards_of(conn, uid))}
+        for uid, name, un in cands
+    ]
+
+
+def web_incoming(conn, user_id: int) -> list:
+    rows = conn.execute(
+        "SELECT id, from_name, give, want, ts FROM trades WHERE to_id = ? AND status = 'open' AND ts > ? ORDER BY ts DESC",
+        (user_id, int(time.time()) - TRADE_TTL),
+    ).fetchall()
+    return [
+        {"id": r[0], "from": r[1], "get": load_cards(r[2]), "give": load_cards(r[3]),
+         "seconds": max(0, int(r[4] + TRADE_TTL - time.time()))}
+        for r in rows
+    ]
+
+
+def remember_web_user(user: dict):
+    db.execute(
+        "INSERT INTO users (user_id, username, name) VALUES (?, ?, ?) "
+        "ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, name = excluded.name",
+        (user["id"], (user.get("username") or "").lower(), user["name"]),
+    )
+    db.commit()
+
+
+async def can_use_chat(bot, chat_id: int, user_id: int) -> bool:
+    if db.execute("SELECT 1 FROM scores WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)).fetchone():
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id, user_id)
+    except Exception:
+        return False
+    status = str(getattr(member, "status", ""))
+    return status in ("member", "administrator", "creator") or (
+        status == "restricted" and getattr(member, "is_member", False)
+    )
+
+
+async def api_roll(bot, user: dict, data: dict) -> dict:
+    uid, name = user["id"], user["name"]
+    remember_web_user(user)
+    chat_id = uid
+    raw = data.get("chat")
+    if raw is not None and str(raw).lstrip("-").isdigit() and int(raw) < 0:
+        if await can_use_chat(bot, int(raw), uid):
+            chat_id = int(raw)
+    res = do_roll(chat_id, uid, name)
+    if "wait" in res:
+        return {"ok": False, "error": "cooldown", "wait": res["wait"], "cooldown": res["cooldown"]}
+    rarity, card = res["rarity"], res["card"]
+    img = find_image(card)
+    gw = res["giveaway"]
+    if gw:
+        try:
+            await bot.send_message(
+                chat_id,
+                f"🏆 <a href=\"tg://user?id={uid}\">{html.escape(name)}</a> выбил(а) <b>{html.escape(card)}</b> "
+                f"и выигрывает: <b>{html.escape(gw['prize'])}</b>!\nАдмин свяжется для выдачи приза.",
+                parse_mode="HTML",
+            )
+            await bot.send_message(gw["admin"], f"Победитель розыгрыша (из приложения): {name} (id {uid}). Приз: {gw['prize']}")
+        except Exception:
+            pass
+    return {
+        "ok": True, "card": card, "rarity": rarity, "emoji": RARITIES[rarity][1], "points": res["points"],
+        "image": img.name if img else None, "big": rarity in BIG_RARITIES, "chat": chat_id,
+        "event": res["event"], "luck_boost": res["luck_boost"], "speed_boost": res["speed_boost"],
+        "cooldown": res["cooldown"], "won_giveaway": bool(gw),
+        "count": inv_count(uid, card),
+    }
+
+
+async def api_bonus(bot, user: dict, data: dict) -> dict:
+    remember_web_user(user)
+    return await claim_bonus(bot, user["id"])
+
+
+async def api_boost_invoice(bot, user: dict, data: dict) -> dict:
+    kind = str(data.get("kind", ""))
+    info = BOOST_SHOP.get(kind)
+    if not info:
+        return {"ok": False, "error": "Неизвестный товар"}
+    try:
+        link = await bot.create_invoice_link(
+            title=info["title"], description=f"{boost_desc(kind)}, {info['minutes']} мин.",
+            payload=f"boost:{kind}", currency="XTR", prices=[LabeledPrice(info["title"], info["stars"])],
+        )
+    except Exception as e:
+        logging.warning("Не удалось создать счёт: %s", e)
+        return {"ok": False, "error": "Не удалось создать счёт. Попробуй позже."}
+    return {"ok": True, "link": link}
+
+
+def trade_error(from_id: int, to_id: int, give: list, want: list):
+    """Проверка предложения обмена. Возвращает текст ошибки или None."""
+    if to_id == from_id:
+        return "Нельзя обмениваться с самим собой."
+    if not give or not want:
+        return "Выбери карточки с обеих сторон."
+    if set(give) & set(want):
+        return "Нельзя менять карточку на такую же."
+    if len(give) > MAX_TRADE_CARDS or len(want) > MAX_TRADE_CARDS:
+        return f"Можно выбрать не больше {MAX_TRADE_CARDS} карточек с каждой стороны."
+    for c in give + want:
+        if CARD_RARITY.get(c) not in TRADABLE:
+            return f"«{c}» менять нельзя."
+    mine, theirs = owned_tradable(from_id), owned_tradable(to_id)
+    if any(c not in mine for c in give):
+        return "У тебя уже нет какой-то из выбранных карточек."
+    if any(c not in theirs for c in want):
+        return "У игрока уже нет какой-то из выбранных карточек."
+    return None
+
+
+async def api_trade_offer(bot, user: dict, data: dict) -> dict:
+    uid = user["id"]
+    remember_web_user(user)
+    try:
+        to_id = int(data.get("to"))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "Не выбран игрок."}
+    row = db.execute("SELECT name FROM users WHERE user_id = ?", (to_id,)).fetchone()
+    if not row:
+        return {"ok": False, "error": "Не нашёл такого игрока."}
+    to_name = row[0] or "Игрок"
+    give = [c for c in data.get("give", []) if isinstance(c, str) and c in CARD_RARITY]
+    want = [c for c in data.get("want", []) if isinstance(c, str) and c in CARD_RARITY]
+    err = trade_error(uid, to_id, list(dict.fromkeys(give)), list(dict.fromkeys(want)))
+    if err:
+        return {"ok": False, "error": err}
+    give, want = sorted_cards(set(give)), sorted_cards(set(want))
+    wait = TRADE_COOLDOWN - (time.time() - last_trade_offer.get(uid, 0))
+    if wait > 0:
+        return {"ok": False, "error": f"Подожди {int(wait) + 1} сек. перед следующим предложением."}
+
+    db.execute("UPDATE trades SET status = 'cancelled' WHERE from_id = ? AND status = 'open'", (uid,))
+    cur = db.execute(
+        "INSERT INTO trades (chat_id, from_id, from_name, to_id, to_name, give, want, status, ts, dm) "
+        "VALUES (0, ?, ?, ?, ?, ?, ?, 'open', ?, 1)",
+        (uid, user["name"], to_id, to_name, json.dumps(give, ensure_ascii=False),
+         json.dumps(want, ensure_ascii=False), int(time.time())),
+    )
+    trade_id = cur.lastrowid
+    db.commit()
+    kb = InlineKeyboardMarkup(
+        [[
+            InlineKeyboardButton("✅ Принять", callback_data=f"tr:y:{trade_id}"),
+            InlineKeyboardButton("❌ Отклонить", callback_data=f"tr:n:{trade_id}"),
+        ]]
+    )
+    try:
+        await bot.send_message(
+            to_id,
+            f"🔄 <b>Предложение обмена</b> от {html.escape(user['name'])}\n\n"
+            f"Ты получишь: {cards_text(give)}\nТы отдашь: {cards_text(want)}\n\n"
+            f"Предложение действует {TRADE_TTL // 60} мин. Его можно принять и в приложении (вкладка «Обмен»).",
+            parse_mode="HTML", reply_markup=kb,
+        )
+    except (Forbidden, BadRequest):
+        db.execute("UPDATE trades SET status = 'cancelled' WHERE id = ?", (trade_id,))
+        db.commit()
+        return {"ok": False, "error": f"Не могу написать игроку {to_name}: ему нужно один раз открыть бота и нажать Start."}
+    last_trade_offer[uid] = time.time()
+    return {"ok": True, "to": to_name}
+
+
+async def api_trade_respond(bot, user: dict, data: dict) -> dict:
+    uid = user["id"]
+    try:
+        tid = int(data.get("id"))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "Предложение не найдено."}
+    action = data.get("action")
+    row = db.execute(
+        "SELECT from_id, from_name, to_id, to_name, give, want, status, ts FROM trades WHERE id = ?", (tid,)
+    ).fetchone()
+    if not row:
+        return {"ok": False, "error": "Предложение не найдено."}
+    from_id, from_name, to_id, to_name, give_raw, want_raw, status, ts = row
+    give, want = load_cards(give_raw), load_cards(want_raw)
+    if status != "open":
+        return {"ok": False, "error": "Это предложение уже закрыто."}
+
+    def close(new_status):
+        db.execute("UPDATE trades SET status = ? WHERE id = ?", (new_status, tid))
+        db.commit()
+
+    async def tell_proposer(text):
+        try:
+            await bot.send_message(from_id, text, parse_mode="HTML")
+        except Exception:
+            pass
+
+    if action == "decline":
+        if uid not in (from_id, to_id):
+            return {"ok": False, "error": "Это не твой обмен."}
+        close("cancelled")
+        if uid == to_id:
+            await tell_proposer(f"❌ {html.escape(to_name)} отклонил(а) обмен: {cards_text(give)} ⇄ {cards_text(want)}.")
+        return {"ok": True, "status": "declined"}
+    if action != "accept":
+        return {"ok": False, "error": "Неизвестное действие."}
+    if uid != to_id:
+        return {"ok": False, "error": "Принять может только тот, кому предложили обмен."}
+    if time.time() - ts > TRADE_TTL:
+        close("expired")
+        return {"ok": False, "error": "Предложение устарело."}
+    if (not give or not want or any(inv_count(from_id, c) < 1 for c in give)
+            or any(inv_count(to_id, c) < 1 for c in want)):
+        close("failed")
+        await tell_proposer("⚠️ Обмен не состоялся: у кого-то уже нет нужных карточек.")
+        return {"ok": False, "error": "У кого-то из игроков уже нет нужных карточек."}
+    try:
+        for c in give:
+            inv_add(from_id, c, -1)
+            inv_add(to_id, c, 1)
+        for c in want:
+            inv_add(to_id, c, -1)
+            inv_add(from_id, c, 1)
+        db.execute("UPDATE trades SET status = 'done' WHERE id = ?", (tid,))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    await tell_proposer(
+        f"✅ <b>{html.escape(to_name)} принял(а) обмен!</b>\n\n"
+        f"Ты получил(а): {cards_text(want)}\nТы отдал(а): {cards_text(give)}"
+    )
+    return {"ok": True, "status": "done"}
+
+
+API_POST = {
+    "/api/roll": api_roll, "/api/bonus": api_bonus, "/api/boost_invoice": api_boost_invoice,
+    "/api/trade/offer": api_trade_offer, "/api/trade/respond": api_trade_respond,
+}
+
+
+class WebHandler(BaseHTTPRequestHandler):
+    server_version = "CardBotWeb"
+
+    def log_message(self, *args):  # не засоряем логи
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str, cache: str = "no-store"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code: int, obj):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _auth(self):
+        """Возвращает {'id', 'name', 'username'} игрока или None."""
+        user = verify_init_data(self.headers.get("X-Init-Data", ""), TOKEN)
+        if user:
+            name = " ".join(p for p in (user.get("first_name"), user.get("last_name")) if p) or "Игрок"
+            return {"id": int(user["id"]), "name": name, "username": user.get("username") or ""}
+        # режим проверки на своём компьютере: только если приложение не опубликовано (нет WEBAPP_URL)
+        if WEBAPP_DEV_USER_ID.isdigit() and not WEBAPP_URL and self.client_address[0] in ("127.0.0.1", "::1"):
+            return {"id": int(WEBAPP_DEV_USER_ID), "name": "Тест", "username": ""}
+        return None
+
+    def _chat_param(self, qs):
+        raw = (qs.get("chat") or [""])[0]
+        return int(raw) if raw.lstrip("-").isdigit() else None
+
+    def do_GET(self):
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            path = urllib.parse.unquote(parsed.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if path in ("/", "/index.html"):
+                page = WEBAPP_DIR / "index.html"
+                if not page.is_file():
+                    self._send(404, "webapp/index.html не найден".encode(), "text/plain; charset=utf-8")
+                    return
+                self._send(200, page.read_bytes(), "text/html; charset=utf-8")
+            elif path == "/health":
+                self._send(200, b"ok", "text/plain")
+            elif path.startswith("/images/"):
+                name = os.path.basename(path[len("/images/"):])
+                p = IMAGES_DIR / name
+                ctype = IMAGE_TYPES.get(p.suffix.lower())
+                if not name or not ctype or not p.is_file():
+                    self._send(404, b"not found", "text/plain")
+                    return
+                self._send(200, p.read_bytes(), ctype, cache="public, max-age=86400")
+            elif path in ("/api/me", "/api/top", "/api/players", "/api/player_cards", "/api/trade/incoming"):
+                user = self._auth()
+                if user is None:
+                    self._json(401, {"error": "unauthorized"})
+                    return
+                uid = user["id"]
+                conn = sqlite3.connect(DB_PATH, timeout=5)
+                try:
+                    conn.execute("PRAGMA query_only = ON")
+                    if path == "/api/me":
+                        data = web_me(conn, uid, self._chat_param(qs))
+                    elif path == "/api/top":
+                        data = web_top(conn, uid, self._chat_param(qs))
+                    elif path == "/api/players":
+                        data = {"players": web_players(conn, uid, (qs.get("q") or [""])[0][:50])}
+                    elif path == "/api/player_cards":
+                        raw = (qs.get("id") or [""])[0]
+                        data = {"cards": tradable_cards_of(conn, int(raw))} if raw.isdigit() else {"cards": []}
+                    else:
+                        data = {"offers": web_incoming(conn, uid)}
+                finally:
+                    conn.close()
+                self._json(200, data)
+            else:
+                self._send(404, b"not found", "text/plain")
+        except Exception:
+            logging.exception("webapp")
+            try:
+                self._json(500, {"error": "server error"})
+            except Exception:
+                pass
+
+    def do_POST(self):
+        try:
+            path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+            handler = API_POST.get(path)
+            if handler is None:
+                self._send(404, b"not found", "text/plain")
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 20000:
+                self._json(413, {"error": "too large"})
+                return
+            data = json.loads(self.rfile.read(length) or b"{}") if length else {}
+            if not isinstance(data, dict):
+                self._json(400, {"error": "bad request"})
+                return
+            user = self._auth()
+            if user is None:
+                self._json(401, {"error": "unauthorized"})
+                return
+            bot, loop = runtime["bot"], runtime["loop"]
+            if bot is None or loop is None:
+                self._json(503, {"error": "bot is starting"})
+                return
+            # все изменения данных выполняются в потоке бота, чтобы не было гонок с базой
+            result = asyncio.run_coroutine_threadsafe(handler(bot, user, data), loop).result(timeout=25)
+            self._json(200, result)
+        except Exception:
+            logging.exception("webapp POST")
+            try:
+                self._json(500, {"error": "server error"})
+            except Exception:
+                pass
+
+
+def start_webapp():
+    """Запускает веб-сервер мини-приложения, если задан порт (переменная PORT или WEBAPP_PORT)."""
+    global webapp_server
+    if not WEBAPP_PORT.isdigit() or DB_PATH == ":memory:":
+        return
+    try:
+        webapp_server = ThreadingHTTPServer(("0.0.0.0", int(WEBAPP_PORT)), WebHandler)
+    except OSError as e:
+        logging.warning("Не удалось запустить веб-сервер на порту %s: %s", WEBAPP_PORT, e)
+        return
+    threading.Thread(target=webapp_server.serve_forever, daemon=True).start()
+    logging.warning("Мини-приложение: веб-сервер слушает порт %s", WEBAPP_PORT)
+
+
+async def app_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg, chat = update.effective_message, update.effective_chat
+    if not WEBAPP_URL:
+        await msg.reply_text("Мини-приложение пока не подключено.")
+        return
+    if chat.type == "private":
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🎮 Открыть приложение", web_app=WebAppInfo(url=WEBAPP_URL))]])
+        await msg.reply_text("Твоя коллекция, рейтинг и ивенты в одном окне 👇", reply_markup=kb)
+    elif WEBAPP_DIRECT_LINK:
+        kb = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("🎮 Открыть приложение", url=f"{WEBAPP_DIRECT_LINK}?startapp=top_{chat.id}")]]
+        )
+        await msg.reply_text("Открой приложение 👇", reply_markup=kb)
+    else:
+        await msg.reply_text("Открой приложение в личке с ботом: напиши ему /app")
+
+
 # ---------- розыгрыши ----------
 async def giveaway(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
@@ -1504,6 +2544,18 @@ async def stop_giveaway(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("Активного розыгрыша нет.")
 
 
+last_error_notice = 0.0
+
+
+async def on_error(update, context: ContextTypes.DEFAULT_TYPE):
+    """Пишет ошибку в лог и не чаще раза в 10 минут сообщает админам."""
+    global last_error_notice
+    logging.error("Ошибка в обработчике", exc_info=context.error)
+    if time.time() - last_error_notice > 600:
+        last_error_notice = time.time()
+        await notify_admins(context.bot, f"⚠️ Ошибка в боте: {type(context.error).__name__}: {context.error}")
+
+
 def main():
     builder = (
         Application.builder()
@@ -1520,6 +2572,7 @@ def main():
     if hasattr(builder, "post_stop"):
         builder = builder.post_stop(on_stop)
     app = builder.build()
+    app.add_error_handler(on_error)
     app.add_handler(TypeHandler(Update, track_chat), group=-1)
     app.add_handler(CommandHandler("broadcast", broadcast_cmd))
     app.add_handler(CallbackQueryHandler(broadcast_button, pattern=r"^bc:"))
@@ -1534,6 +2587,12 @@ def main():
     app.add_handler(CallbackQueryHandler(trade_builder_button, pattern=r"^tb:"))
     app.add_handler(CallbackQueryHandler(trade_button, pattern=r"^tr:"))
     app.add_handler(CommandHandler("event", event_cmd))
+    app.add_handler(CommandHandler("app", app_cmd))
+    app.add_handler(CommandHandler("contest", contest_cmd))
+    app.add_handler(CommandHandler("stopcontest", stopcontest_cmd))
+    app.add_handler(CommandHandler("bonus", bonus_cmd))
+    app.add_handler(CommandHandler("boost", boost_cmd))
+    app.add_handler(CallbackQueryHandler(boost_button, pattern=r"^bst:"))
     app.add_handler(CommandHandler("give", give_cmd))
     app.add_handler(CommandHandler("backup", backup_cmd))
     app.add_handler(CommandHandler("restore", restore_cmd))
