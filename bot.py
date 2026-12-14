@@ -80,15 +80,15 @@ SUPPORT_CONTACT = os.getenv("SUPPORT_CONTACT", "администратору б�
 
 # Редкости: (шанс в «весах», эмодзи). Чем больше число — тем чаще выпадает.
 RARITIES = {
-    "Common":       (35.5, "⚪"),
+    "Common":       (33.5, "⚪"),
     "Rare":         (25,   "🔵"),
-    "Epic":         (15,   "🟣"),
-    "Legendary":    (10,   "🟡"),
-    "Mythic":       (6,    "🔴"),
-    "Brainrot God": (3.5,  "🌈"),
-    "Secret":       (3,    "⬛"),
-    "ULTRA":        (0.5,  "💎"),
-    "OG":           (1.5,  "👑"),
+    "Epic":         (13,   "🟣"),
+    "Legendary":    (8,   "🟡"),
+    "Mythic":       (4,    "🔴"),
+    "Brainrot God": (2.1,  "🌈"),
+    "Secret":       (1,    "⬛"),
+    "ULTRA":        (0.09,  "💎"),
+    "OG":           (0.4,  "👑"),
 }
 
 
