@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import hmac
 import html
+import inspect
 import json
 import logging
 import os
@@ -24,7 +25,7 @@ from telegram import (
     Update,
     WebAppInfo,
 )
-from telegram.error import BadRequest, Forbidden, RetryAfter
+from telegram.error import BadRequest, Conflict, Forbidden, RetryAfter
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -152,8 +153,11 @@ try:
     BACKUP_CHAT_ID = int(os.getenv("BACKUP_CHAT_ID", "").strip() or 0) or None
 except ValueError:
     BACKUP_CHAT_ID = None
-BACKUP_INTERVAL = 600         # как часто (сек) проверять, есть ли что сохранять
-backup_state = {"ready": False, "last_msg": None, "dirty": True, "warned": False}
+try:
+    BACKUP_INTERVAL = max(60, int(os.getenv("BACKUP_INTERVAL", "600") or 600))  # как часто (сек) проверять, есть ли что сохранять
+except ValueError:
+    BACKUP_INTERVAL = 600
+backup_state = {"ready": False, "last_msg": None, "dirty": True, "warned": False, "last_ok": None}
 
 # Карточки: редкость -> список персонажей. Добавляй и меняй как хочешь.
 CARDS = {
@@ -626,6 +630,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "<code>/event start 30</code> — запустить ивент вручную на 30 мин.\n"
             "<code>/contest 3d | Приз</code> — запустить конкурс очков (в группе для этого чата, в личке с ботом для всех чатов). "
             "/stopcontest — отменить.\n"
+            "/backupnow — сразу сделать копию в бэкап-чат (/backupnow new — создать заново). "
             "/backup — прислать файл базы (в личке). /restore — ответом на файл базы восстановить данные.\n"
         )
     await update.effective_message.reply_text(text, parse_mode="HTML")
@@ -1205,6 +1210,7 @@ async def contest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         (scope, target_chat, prize, now, now + secs, user.id),
     )
     db.commit()
+    backup_state["dirty"] = True
     c = active_contests(chat.id)
     c = next(x for x in c if x["scope"] == scope)
     announce = (
@@ -1226,6 +1232,7 @@ async def stopcontest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         (scope, chat.id),
     ).rowcount
     db.commit()
+    backup_state["dirty"] = True
     await update.effective_message.reply_text("Конкурс отменён." if n else "Активного конкурса нет.")
 
 
@@ -1238,6 +1245,7 @@ async def finish_contests(bot):
         top3 = contest_top(cid, 3)
         db.execute("UPDATE contests SET status = 'done' WHERE id = ?", (cid,))
         db.commit()
+        backup_state["dirty"] = True
         if top3:
             medals = ["🥇", "🥈", "🥉"]
             lines = [f"{medals[i]} {html.escape(n or 'Игрок')} — {p} очк." for i, (_, n, p) in enumerate(top3)]
@@ -1541,10 +1549,12 @@ async def do_backup(bot) -> bool:
                         media=InputMediaDocument(f, filename="data.db", caption=caption),
                     )
                 backup_state["dirty"] = False
+                backup_state["last_ok"] = time.time()
                 return True
             except BadRequest as e:
                 if "not modified" in str(e).lower():
                     backup_state["dirty"] = False
+                    backup_state["last_ok"] = time.time()
                     return True
                 logging.warning("Не удалось обновить копию, отправляю новую: %s", e)
         with open(path, "rb") as f:
@@ -1565,6 +1575,7 @@ async def do_backup(bot) -> bool:
         old = backup_state["last_msg"]
         backup_state["last_msg"] = m.message_id
         backup_state["dirty"] = False
+        backup_state["last_ok"] = time.time()
         if pinned and old and old != m.message_id:
             try:
                 await bot.delete_message(BACKUP_CHAT_ID, old)
@@ -1584,11 +1595,20 @@ async def backup_loop(app):
         try:
             await init_backup(app.bot)
             if backup_state["ready"] and backup_state["dirty"]:
-                await do_backup(app.bot)
+                if await do_backup(app.bot):
+                    backup_state["send_warned"] = False
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as e:
             logging.exception("backup_loop")
+            if not backup_state.get("send_warned"):
+                backup_state["send_warned"] = True
+                await notify_admins(
+                    app.bot,
+                    f"⚠️ Не удалось сохранить резервную копию: {e}\n"
+                    "Проверь, что именно этот бот добавлен администратором в бэкап-канал с правами "
+                    "публиковать, редактировать, закреплять и удалять сообщения. Проверить можно командой /backupnow.",
+                )
         await asyncio.sleep(BACKUP_INTERVAL)
 
 
@@ -1635,6 +1655,38 @@ async def backup_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
     finally:
         os.unlink(path)
+
+
+async def backupnow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Админ: сразу сделать резервную копию в бэкап-чат. /backupnow new — создать копию заново (новое закреплённое сообщение)."""
+    msg = update.effective_message
+    if update.effective_user.id not in ADMIN_IDS:
+        return
+    if not BACKUP_CHAT_ID:
+        await msg.reply_text("Переменная BACKUP_CHAT_ID не задана, копии отправлять некуда.")
+        return
+    await init_backup(context.bot)
+    if not backup_state["ready"]:
+        await msg.reply_text(
+            "Резервные копии сейчас выключены: бот не смог открыть бэкап-чат или восстановить из него базу. "
+            "Смотри сообщения об ошибках выше и логи."
+        )
+        return
+    if db_is_empty():
+        await msg.reply_text("База пока пустая, копия не отправляется, чтобы не затереть старую.")
+        return
+    if context.args and context.args[0].lower() == "new":
+        backup_state["last_msg"] = None  # отправим новое сообщение и закрепим его
+    try:
+        ok = await do_backup(context.bot)
+    except Exception as e:
+        await msg.reply_text(f"Не удалось отправить копию: {e}")
+        return
+    if ok:
+        when = time.strftime("%d.%m.%Y %H:%M:%S UTC", time.gmtime(backup_state["last_ok"] or time.time()))
+        await msg.reply_text(f"✅ Копия отправлена в бэкап-чат ({when}). Автокопии идут каждые {BACKUP_INTERVAL // 60} мин., если есть изменения.")
+    else:
+        await msg.reply_text("Копия не отправлена.")
 
 
 async def restore_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2545,6 +2597,24 @@ async def stop_giveaway(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 last_error_notice = 0.0
+polling_error_state = {"last": 0.0}
+
+
+def on_polling_error(exc):
+    """Ошибки опроса Telegram. Conflict значит, что этот же токен запущен ещё где-то."""
+    logging.warning("Ошибка опроса Telegram: %s", exc)
+    if not isinstance(exc, Conflict) or time.time() - polling_error_state["last"] < 1800:
+        return
+    bot, loop = runtime["bot"], runtime["loop"]
+    if bot is None or loop is None:
+        return
+    polling_error_state["last"] = time.time()
+    text = (
+        "⚠️ Telegram сообщает, что этот бот запущен ещё в одном месте с тем же токеном (ошибка Conflict). "
+        "Пока так, бот может молчать. Останови лишние копии: старые боты в панели Bothost, "
+        "запуск на компьютере (PyCharm, ngrok), второй сервер."
+    )
+    loop.call_soon_threadsafe(lambda: asyncio.ensure_future(notify_admins(bot, text)))
 
 
 async def on_error(update, context: ContextTypes.DEFAULT_TYPE):
@@ -2596,6 +2666,7 @@ def main():
     app.add_handler(CommandHandler("give", give_cmd))
     app.add_handler(CommandHandler("backup", backup_cmd))
     app.add_handler(CommandHandler("restore", restore_cmd))
+    app.add_handler(CommandHandler("backupnow", backupnow_cmd))
     app.add_handler(CommandHandler("donate", donate_cmd))
     app.add_handler(CommandHandler("paysupport", paysupport))
     app.add_handler(CommandHandler("refund", refund))
@@ -2606,7 +2677,10 @@ def main():
     app.add_handler(CommandHandler("stopgiveaway", stop_giveaway))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     # bootstrap_retries=-1: при проблемах с сетью при старте бот пробует снова, а не падает
-    app.run_polling(bootstrap_retries=-1)
+    kwargs = {"bootstrap_retries": -1}
+    if "error_callback" in inspect.signature(app.run_polling).parameters:
+        kwargs["error_callback"] = on_polling_error
+    app.run_polling(**kwargs)
 
 
 if __name__ == "__main__":
