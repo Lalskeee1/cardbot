@@ -136,10 +136,20 @@ EVENT_LUCK = 2                # во сколько раз вырастает ш
 EVENT_BOOST_FROM = "Legendary"  # шанс растёт у этой редкости и у всех более редких
 EVENT_ANNOUNCE = True         # объявлять начало ивента в группах
 
+def _https(url: str) -> str:
+    """Telegram принимает только https-адреса: дописываем https://, если забыли, и меняем http:// на https://."""
+    url = url.strip().rstrip("/")
+    if url.lower().startswith("http://"):
+        url = url[len("http://"):]
+    if url and not url.lower().startswith("https://"):
+        url = "https://" + url
+    return url
+
+
 # ---- Скорость выбивания, бонус за подписку и платные бусты ----
 SPEED_COOLDOWN = 10           # пауза между попытками при бусте скорости (вместо COOLDOWN_SECONDS)
 BONUS_CHANNEL = os.getenv("BONUS_CHANNEL", "").strip()           # канал для бонуса: @имя или -100… (бот должен быть админом канала)
-BONUS_CHANNEL_URL = os.getenv("BONUS_CHANNEL_URL", "").strip()   # ссылка на канал для кнопки «Подписаться»
+BONUS_CHANNEL_URL = _https(os.getenv("BONUS_CHANNEL_URL", ""))   # ссылка на канал для кнопки «Подписаться»
 BONUS_MINUTES = 10            # сколько минут действует ускорение за подписку (один раз на игрока)
 BOOST_SHOP = {                # что можно купить за звёзды Telegram
     "speed": {"title": "Скорость ×2", "stars": 25, "minutes": 30},
@@ -1957,8 +1967,8 @@ async def run_broadcast(context: ContextTypes.DEFAULT_TYPE, admin_id: int, job: 
 
 
 # ---------- мини-приложение (веб-сервер внутри бота) ----------
-WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")   # публичный HTTPS-адрес приложения
-WEBAPP_DIRECT_LINK = os.getenv("WEBAPP_DIRECT_LINK", "").strip()  # https://t.me/<бот>/<имя_приложения>, чтобы открывать из групп
+WEBAPP_URL = _https(os.getenv("WEBAPP_URL", ""))   # публичный HTTPS-адрес приложения
+WEBAPP_DIRECT_LINK = _https(os.getenv("WEBAPP_DIRECT_LINK", ""))  # https://t.me/<бот>/<имя_приложения>, чтобы открывать из групп
 WEBAPP_PORT = (os.getenv("PORT") or os.getenv("WEBAPP_PORT") or "").strip()
 WEBAPP_DEV_USER_ID = os.getenv("WEBAPP_DEV_USER_ID", "").strip()  # ТОЛЬКО для проверки на своём компьютере
 WEBAPP_DIR = Path(__file__).resolve().parent / "webapp"
