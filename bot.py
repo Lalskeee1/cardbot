@@ -164,6 +164,9 @@ UPGRADE_MAX_CHANCE = 0.95     # и не выше 95%
 UPGRADE_MAX_STAKE = 10        # сколько карточек можно поставить за раз
 UPGRADE_DAILY_LIMIT = 50      # сколько апгрейдов можно сделать за сутки
 UPGRADE_PAUSE = 2             # пауза между апгрейдами, сек
+# ---- Подсказка под постами канала (в комментариях) ----
+PROMO_TEXT = os.getenv("PROMO_TEXT", "").strip() or "🎴 Напиши «карточка» и получи карту!"
+PROMO_CHANNEL = os.getenv("PROMO_CHANNEL", "").strip() or os.getenv("BONUS_CHANNEL", "").strip()  # @канал или -100…; пусто = любой привязанный канал
 BIG_RARITIES = {"Secret", "ULTRA", "OG"}  # при выпадении в приложении показываем огромную надпись
 
 # ---- Сохранность данных: резервные копии базы в Telegram ----
@@ -521,6 +524,25 @@ async def give_card(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         except Exception:
             pass
+
+
+async def on_channel_forward(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Каждый пост канала дублируется в группу обсуждения: отвечаем на него, и это видно в комментариях."""
+    msg = update.effective_message
+    if not msg or not getattr(msg, "is_automatic_forward", False):
+        return
+    if PROMO_CHANNEL:
+        sc = getattr(msg, "sender_chat", None)
+        want = PROMO_CHANNEL.lstrip("@").lower()
+        same = sc is not None and (
+            (want.lstrip("-").isdigit() and sc.id == int(want)) or (sc.username or "").lower() == want
+        )
+        if not same:
+            return
+    try:
+        await msg.reply_text(PROMO_TEXT)
+    except Exception as e:
+        logging.warning("Не удалось написать подсказку под постом канала: %s", e)
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2763,6 +2785,7 @@ def main():
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, on_paid))
     app.add_handler(CommandHandler("giveaway", giveaway))
     app.add_handler(CommandHandler("stopgiveaway", stop_giveaway))
+    app.add_handler(MessageHandler(filters.IS_AUTOMATIC_FORWARD & filters.UpdateType.MESSAGE, on_channel_forward), group=1)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     # bootstrap_retries=-1: при проблемах с сетью при старте бот пробует снова, а не падает
     kwargs = {"bootstrap_retries": -1}
