@@ -3,156 +3,250 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0a0c14">
 <title>Brainrot Cards</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root {
-    --bg: var(--tg-theme-bg-color, #0f1115);
-    --text: var(--tg-theme-text-color, #f2f3f5);
-    --hint: var(--tg-theme-hint-color, #8b93a1);
-    --card: var(--tg-theme-secondary-bg-color, #1a1d24);
-    --accent: var(--tg-theme-button-color, #4f8cff);
-    --accent-text: var(--tg-theme-button-text-color, #fff);
-    --line: rgba(128,128,128,.22);
+    --bg: #0a0c14; --bg2: #12162a; --panel: rgba(255,255,255,.055); --panel2: rgba(255,255,255,.09);
+    --stroke: rgba(255,255,255,.11); --text: #eef1ff; --muted: #8e97b8;
+    --accent: #7c5cff; --accent2: #22d3ee; --good: #22c55e; --bad: #ef4444; --gold: #fbbf24;
+    --grad: linear-gradient(135deg, #7c5cff, #22d3ee);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { margin: 0; background: var(--bg); color: var(--text);
-    font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  body { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
-  .wrap { max-width: 640px; margin: 0 auto; padding: 12px; }
-  h1 { font-size: 20px; margin: 4px 0 10px; }
-  h2 { font-size: 16px; margin: 16px 0 8px; }
-  .muted { color: var(--hint); }
-  .banner { border-radius: 14px; padding: 10px 14px; margin-bottom: 12px; background: var(--card);
-    display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .banner.on { background: linear-gradient(90deg, #ff6a00, #ee0979); color: #fff; }
-  .chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; scrollbar-width: none; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); overscroll-behavior: none;
+    font: 15px/1.38 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  body { padding-bottom: calc(86px + env(safe-area-inset-bottom)); min-height: 100vh; }
+  .bgfx { position: fixed; inset: 0; z-index: -1; background:
+    radial-gradient(60vmax 60vmax at 90% -10%, rgba(124,92,255,.28), transparent 60%),
+    radial-gradient(50vmax 50vmax at -10% 30%, rgba(34,211,238,.16), transparent 60%),
+    radial-gradient(60vmax 40vmax at 50% 120%, rgba(236,72,153,.16), transparent 60%), var(--bg); }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 0 14px 14px; }
+  header.top { position: sticky; top: 0; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    max-width: 640px; margin: 0 auto; padding: 12px 14px 10px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    background: linear-gradient(180deg, rgba(10,12,20,.92), rgba(10,12,20,.55)); }
+  .logo { font-weight: 900; letter-spacing: .06em; font-size: 15px; display: flex; align-items: center; gap: 7px; }
+  .logo i { font-style: normal; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .hud { display: flex; gap: 6px; }
+  .pillx { padding: 5px 11px; border-radius: 999px; background: var(--panel); border: 1px solid var(--stroke); font-size: 13px; font-weight: 700; white-space: nowrap; }
+  h1 { font-size: 24px; margin: 6px 0 4px; font-weight: 900; letter-spacing: -.01em; }
+  h2 { font-size: 15px; margin: 18px 0 8px; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; color: var(--muted); }
+  .muted { color: var(--muted); }
+  .sub { color: var(--muted); font-size: 13.5px; margin: 0 0 12px; }
+  #view > * { animation: rise .35s both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+  .banner { border-radius: 16px; padding: 10px 14px; margin: 4px 0 12px; background: var(--panel); border: 1px solid var(--stroke);
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; font-weight: 600; }
+  .banner.on { background: linear-gradient(90deg, #ff7a18, #ee0979); border-color: transparent; color: #fff; box-shadow: 0 8px 28px rgba(238,9,121,.35); }
+  .box { background: var(--panel); border: 1px solid var(--stroke); border-radius: 18px; padding: 14px; margin-bottom: 12px; }
+  .box.glow { box-shadow: 0 0 0 1px rgba(124,92,255,.35), 0 10px 30px rgba(124,92,255,.15); }
+  .chips { display: flex; gap: 7px; overflow-x: auto; padding: 2px 0 10px; scrollbar-width: none; }
   .chips::-webkit-scrollbar { display: none; }
-  .chip { flex: none; padding: 6px 11px; border-radius: 999px; background: var(--card); border: 1px solid var(--line);
-    color: var(--text); font-size: 13px; cursor: pointer; }
-  .chip.active { background: var(--accent); color: var(--accent-text); border-color: transparent; }
+  .chip { flex: none; padding: 7px 13px; border-radius: 999px; background: var(--panel); border: 1px solid var(--stroke); color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer; }
+  .chip.active { background: var(--grad); color: #fff; border-color: transparent; box-shadow: 0 6px 18px rgba(124,92,255,.4); }
   .chip.boost { background: linear-gradient(90deg, #0ea5e9, #6366f1); color: #fff; border: 0; cursor: default; }
-  .progress { height: 8px; border-radius: 6px; background: var(--card); overflow: hidden; margin: 6px 0 12px; }
-  .progress > div { height: 100%; background: var(--accent); transition: width .4s; }
-  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .tile { position: relative; background: var(--card); border-radius: 12px; overflow: hidden; border: 2px solid var(--rc, transparent); cursor: pointer; }
-  .tile.sel { box-shadow: 0 0 0 3px var(--accent); }
-  .tile .pic { aspect-ratio: 3/4; display: flex; align-items: center; justify-content: center; font-size: 34px;
-    background: linear-gradient(160deg, color-mix(in srgb, var(--rc) 28%, transparent), transparent); }
-  .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .tile .nm { padding: 5px 6px 7px; font-size: 11.5px; text-align: center; line-height: 1.2; min-height: 34px; }
-  .tile.locked img, .tile.locked .pic { filter: grayscale(1) brightness(.45); }
-  .tile.locked .nm { color: var(--hint); }
-  .badge { position: absolute; top: 5px; right: 5px; background: rgba(0,0,0,.65); color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 999px; }
-  .lock { position: absolute; top: 5px; left: 6px; font-size: 13px; }
-  .check { position: absolute; top: 5px; left: 6px; font-size: 18px; }
-  .row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--card); margin-bottom: 6px; }
-  .row.me { outline: 2px solid var(--accent); }
-  .row .rk { width: 30px; text-align: center; font-weight: 700; }
-  .row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row .pt { font-weight: 700; }
-  .row.click { cursor: pointer; }
-  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
-  .stat, .box { background: var(--card); border-radius: 14px; padding: 12px; margin-bottom: 10px; }
-  .stat b { display: block; font-size: 22px; }
-  table { width: 100%; border-collapse: collapse; }
-  td, th { text-align: left; padding: 7px 4px; border-bottom: 1px solid var(--line); font-size: 14px; }
-  th { color: var(--hint); font-weight: 500; }
-  nav { position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: var(--card); border-top: 1px solid var(--line);
-    padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
-  nav button { flex: 1; padding: 8px 0 7px; background: none; border: 0; color: var(--hint); font-size: 10.5px; cursor: pointer; }
-  nav button span { display: block; font-size: 20px; }
-  nav button.active { color: var(--accent); }
-  .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: none; align-items: flex-end; z-index: 10; }
-  .sheet-bg.open { display: flex; }
-  .sheet { width: 100%; max-width: 640px; margin: 0 auto; background: var(--bg); border-radius: 20px 20px 0 0; padding: 16px 16px calc(20px + env(safe-area-inset-bottom)); }
-  .sheet .big { width: 150px; margin: 0 auto 12px; border-radius: 14px; overflow: hidden; border: 3px solid var(--rc); background: var(--card);
-    aspect-ratio: 3/4; display: flex; align-items: center; justify-content: center; font-size: 60px; }
-  .sheet .big img { width: 100%; height: 100%; object-fit: cover; }
-  .sheet h2 { margin: 0 0 4px; text-align: center; }
-  .kv { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); }
-  .center { text-align: center; padding: 30px 10px; }
-  .btn { display: block; width: 100%; margin-top: 10px; padding: 12px; border-radius: 12px; border: 0; background: var(--accent); color: var(--accent-text); font-size: 15px; cursor: pointer; }
-  .btn.alt { background: var(--card); color: var(--text); border: 1px solid var(--line); }
-  .btn.small { display: inline-block; width: auto; margin: 6px 6px 0 0; padding: 8px 12px; font-size: 14px; }
-  .btn:disabled { opacity: .5; }
-  .seg { display: flex; gap: 6px; margin-bottom: 10px; }
+  .progress { height: 9px; border-radius: 6px; background: var(--panel); overflow: hidden; margin: 6px 0 14px; border: 1px solid var(--stroke); }
+  .progress > div { height: 100%; background: var(--grad); transition: width .5s; }
+  .btn { display: block; width: 100%; margin-top: 10px; padding: 14px; border-radius: 16px; border: 0; background: var(--grad); color: #fff; font-size: 16px; font-weight: 800;
+    cursor: pointer; box-shadow: 0 10px 26px rgba(124,92,255,.4); letter-spacing: .02em; }
+  .btn:active { transform: scale(.985); }
+  .btn.alt { background: var(--panel2); box-shadow: none; border: 1px solid var(--stroke); color: var(--text); font-weight: 700; }
+  .btn.small { display: inline-block; width: auto; margin: 8px 8px 0 0; padding: 9px 14px; font-size: 14px; border-radius: 12px; }
+  .btn.gold { background: linear-gradient(135deg, #f59e0b, #ef4444); box-shadow: 0 10px 26px rgba(239,68,68,.4); }
+  .btn:disabled, .btn[disabled] { opacity: .45; box-shadow: none; filter: grayscale(.4); }
+  .seg { display: flex; gap: 7px; margin-bottom: 10px; }
   .selrow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-  .sel, .inp { flex: 1; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--text); font-size: 15px; min-width: 0; }
+  .sel, .inp { flex: 1; padding: 11px 12px; border-radius: 14px; border: 1px solid var(--stroke); background: var(--panel2); color: var(--text); font-size: 15px; min-width: 0; }
   .inp { width: 100%; margin-bottom: 8px; }
-  /* ---- переворот карточки ---- */
-  .stage { perspective: 1100px; display: flex; justify-content: center; margin: 14px 0 10px; }
-  .flip { width: 220px; height: 300px; cursor: pointer; }
+  .sel option { color: #111; }
+
+  /* ---------- карточка как в настоящих играх ---------- */
+  .tcg { container-type: inline-size; position: relative; width: 100%; aspect-ratio: 5 / 7; }
+  .tcg-frame { position: absolute; inset: 0; border-radius: 12px; border-radius: 5.2cqw; padding: 3px; padding: 2.6cqw;
+    background: linear-gradient(145deg, var(--rc), var(--rc2)); box-shadow: 0 6px 16px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.12) inset; }
+  .tcg-in { position: relative; height: 100%; border-radius: 9px; border-radius: 3.6cqw; padding: 5px; padding: 2.8cqw; display: flex; flex-direction: column; gap: 3px; gap: 2.2cqw; overflow: hidden;
+    background: linear-gradient(180deg, #1a1e36 0%, #0d1020 100%); box-shadow: 0 0 0 1px rgba(0,0,0,.6) inset; }
+  .tcg-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; gap: 2cqw; padding: 0 2px; }
+  .tcg-name { font-size: 10px; font-size: 7.4cqw; font-weight: 800; line-height: 1.1; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 2px #000; }
+  .tcg-pts { flex: none; font-size: 9px; font-size: 6.6cqw; font-weight: 900; color: #fff; padding: 1px 6px; padding: .6cqw 3cqw; border-radius: 999px; background: linear-gradient(135deg, var(--rc), var(--rc2)); box-shadow: 0 0 0 1px rgba(255,255,255,.25) inset; }
+  .tcg-art { position: relative; flex: 1; min-height: 0; border-radius: 6px; border-radius: 2.6cqw; overflow: hidden; display: flex; align-items: center; justify-content: center;
+    font-size: 34px; font-size: 32cqw; background: radial-gradient(circle at 50% 28%, color-mix(in srgb, var(--rc) 60%, #0b0d17) 0%, #0b0d17 78%);
+    box-shadow: 0 0 0 1.5px rgba(255,255,255,.18), 0 0 0 3px rgba(0,0,0,.55); }
+  .tcg-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tcg-band { text-align: center; font-size: 8px; font-size: 6cqw; font-weight: 900; letter-spacing: .22em; color: #fff; padding: 1px 0; padding: 1cqw 0; border-radius: 4px; border-radius: 2cqw;
+    background: linear-gradient(90deg, transparent, var(--rc) 25%, var(--rc) 75%, transparent); text-shadow: 0 1px 4px rgba(0,0,0,.7); white-space: nowrap; overflow: hidden; }
+  .tcg-band .gem { margin-right: 4px; margin-right: 1.4cqw; letter-spacing: 0; }
+  .tcg-foot { display: flex; justify-content: space-between; color: #9aa3c7; font-size: 7px; font-size: 5cqw; font-weight: 700; padding: 0 2px; }
+  .tcg-shine { position: absolute; inset: 0; border-radius: 12px; border-radius: 5.2cqw; pointer-events: none; opacity: 0;
+    background: linear-gradient(115deg, transparent 32%, rgba(255,255,255,.34) 46%, rgba(255,255,255,.05) 54%, transparent 66%); background-size: 320% 100%; background-position: 160% 0; mix-blend-mode: screen; }
+  .tcg.foil .tcg-shine { opacity: 1; }
+  .tcg.live .tcg-shine { animation: sweep 3.4s ease-in-out infinite; }
+  .tcg.holo .tcg-in::after { content: ""; position: absolute; inset: 0; pointer-events: none; mix-blend-mode: color-dodge; opacity: .38;
+    background: linear-gradient(125deg, #ff0080, #ffd000 25%, #00ffa3 50%, #00b3ff 75%, #b400ff); background-size: 200% 200%; }
+  .tcg.live.holo .tcg-in::after { animation: holo 5s linear infinite; }
+  .tcg.locked .tcg-art img, .tcg.locked .tcg-art { filter: grayscale(1) brightness(.35); }
+  .tcg.locked { filter: saturate(.25) brightness(.8); }
+  @keyframes sweep { 0% { background-position: 160% 0; } 55%, 100% { background-position: -60% 0; } }
+  @keyframes holo { to { background-position: 200% 200%; } }
+  .tcg-back { position: relative; width: 100%; height: 100%; border-radius: 18px; padding: 7px; background: linear-gradient(145deg, #7c5cff, #22d3ee);
+    box-shadow: 0 14px 34px rgba(0,0,0,.5); }
+  .tcg-back > div { position: relative; width: 100%; height: 100%; border-radius: 11px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: repeating-linear-gradient(45deg, #141838 0 11px, #0e1128 11px 22px); box-shadow: 0 0 0 2px rgba(255,255,255,.2) inset; overflow: hidden; }
+  .tcg-back .emb { width: 96px; height: 96px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 54px;
+    background: radial-gradient(circle, #2a2f66, #10142e); box-shadow: 0 0 0 3px rgba(124,92,255,.8), 0 0 40px rgba(124,92,255,.6); animation: breathe 2.6s ease-in-out infinite; }
+  .tcg-back .bt { margin-top: 14px; font-weight: 900; letter-spacing: .3em; font-size: 13px; color: #cfd6ff; }
+  .tcg-back .tap { margin-top: 6px; font-size: 11px; color: #8e97b8; letter-spacing: .1em; }
+  @keyframes breathe { 50% { transform: scale(1.06); box-shadow: 0 0 0 3px rgba(34,211,238,.9), 0 0 56px rgba(34,211,238,.6); } }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .hscroll { display: flex; gap: 10px; overflow-x: auto; padding: 4px 2px 12px; scrollbar-width: none; }
+  .hscroll::-webkit-scrollbar { display: none; }
+  .hscroll .tile { flex: none; width: 31%; min-width: 104px; }
+  .tile { position: relative; cursor: pointer; border-radius: 14px; transition: transform .12s; }
+  .tile:active { transform: scale(.96); }
+  .tile.sel { transform: translateY(-3px); box-shadow: 0 0 0 3px var(--accent2), 0 12px 28px rgba(34,211,238,.35); }
+  .tile.dim { opacity: .35; }
+  .tile .badge { position: absolute; top: -5px; right: -5px; z-index: 2; min-width: 24px; text-align: center; padding: 2px 7px; border-radius: 999px; background: var(--grad); color: #fff; font-size: 12px; font-weight: 900; box-shadow: 0 4px 10px rgba(0,0,0,.5); }
+  .tile .lock { position: absolute; top: 6px; left: 8px; font-size: 14px; z-index: 2; }
+  .tile .chance { position: absolute; left: 50%; bottom: -9px; transform: translateX(-50%); z-index: 2; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 900; color: #fff; background: #16a34a; box-shadow: 0 4px 10px rgba(0,0,0,.5); white-space: nowrap; }
+  .tile .check { position: absolute; top: 6px; left: 7px; font-size: 18px; z-index: 2; }
+
+  /* ---------- игра ---------- */
+  .stage { position: relative; perspective: 1200px; display: flex; justify-content: center; margin: 10px 0 8px; padding: 12px 0; }
+  .stage.aura::before { content: ""; position: absolute; width: 330px; height: 330px; border-radius: 50%; top: 50%; left: 50%; transform: translate(-50%,-50%);
+    background: radial-gradient(circle, color-mix(in srgb, var(--rc) 60%, transparent), transparent 66%); animation: auraPulse 1.8s ease-in-out infinite; pointer-events: none; }
+  @keyframes auraPulse { 50% { transform: translate(-50%,-50%) scale(1.15); opacity: .75; } }
+  .flip { position: relative; width: min(64vw, 250px); aspect-ratio: 5 / 7; cursor: pointer; }
   .flip.shake { animation: shake .4s; }
-  .flip-inner { position: relative; width: 100%; height: 100%; transition: transform .8s cubic-bezier(.2,.8,.2,1); transform-style: preserve-3d; }
+  .flip-inner { position: relative; width: 100%; height: 100%; transition: transform .85s cubic-bezier(.2,.85,.2,1); transform-style: preserve-3d; }
   .flip.flipped .flip-inner { transform: rotateY(180deg); }
-  .face { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; border-radius: 18px; overflow: hidden;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
-  .face.back { background: repeating-linear-gradient(45deg, #2b3a67 0 12px, #1f2a4d 12px 24px); border: 4px solid #6f86d6; }
-  .face.back .bm { font-size: 70px; filter: drop-shadow(0 4px 8px rgba(0,0,0,.5)); }
-  .face.back .bt { margin-top: 10px; font-weight: 700; letter-spacing: 1px; color: #dfe6ff; }
-  .face.front { transform: rotateY(180deg); background: var(--card); border: 4px solid var(--rc, #888); font-size: 90px; }
-  .face.front img { width: 100%; flex: 1; min-height: 0; object-fit: cover; display: block; }
-  .face.front .fname { width: 100%; padding: 8px 6px; font-size: 14px; font-weight: 700; text-align: center; font-family: inherit;
-    background: rgba(0,0,0,.6); color: #fff; }
-  .status { text-align: center; font-size: 17px; font-weight: 600; min-height: 24px; }
-  .bar { height: 8px; border-radius: 6px; background: var(--card); overflow: hidden; margin: 8px auto 12px; max-width: 320px; }
-  .bar > div { height: 100%; width: 0; background: linear-gradient(90deg, #22c55e, #4f8cff); transition: width .25s linear; }
-  .resinfo { text-align: center; min-height: 54px; }
-  .resinfo .rn { font-size: 18px; font-weight: 700; }
-  .rtag { display: inline-block; padding: 2px 10px; border-radius: 999px; font-weight: 700; color: #fff; background: var(--rc, #888); margin: 4px 0; }
-  @keyframes shake { 0%,100% { transform: translateX(0); } 20% { transform: translateX(-9px); } 40% { transform: translateX(9px); } 60% { transform: translateX(-6px); } 80% { transform: translateX(6px); } }
-  /* ---- огромная надпись за редкую карточку ---- */
-  .bigov { position: fixed; inset: 0; z-index: 30; display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center;
-    background: radial-gradient(circle at center, color-mix(in srgb, var(--rc) 45%, #000) 0%, rgba(0,0,0,.92) 70%); }
+  .face { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+  .face.front { transform: rotateY(180deg); }
+  .status { text-align: center; font-size: 18px; font-weight: 800; min-height: 26px; margin-top: 4px; }
+  .bar { height: 9px; border-radius: 6px; background: var(--panel); border: 1px solid var(--stroke); overflow: hidden; margin: 10px auto 12px; max-width: 320px; }
+  .bar > div { height: 100%; width: 0; background: linear-gradient(90deg, #22c55e, #22d3ee); transition: width .25s linear; }
+  .resinfo { text-align: center; min-height: 64px; }
+  .resinfo .rn { font-size: 19px; font-weight: 900; }
+  .rtag { display: inline-block; padding: 3px 12px; border-radius: 999px; font-weight: 900; font-size: 13px; letter-spacing: .1em; color: #fff; background: linear-gradient(135deg, var(--rc), var(--rc2)); margin: 5px 0; }
+  .pt { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; border-radius: 50%; pointer-events: none; z-index: 3; animation: fly .95s ease-out forwards; }
+  @keyframes fly { to { transform: translate(var(--dx), var(--dy)) scale(.2); opacity: 0; } }
+  @keyframes shake { 0%,100% { transform: translateX(0); } 20% { transform: translateX(-9px) rotate(-2deg); } 40% { transform: translateX(9px) rotate(2deg); } 60% { transform: translateX(-6px); } 80% { transform: translateX(6px); } }
+
+  /* ---------- огромная надпись ---------- */
+  .bigov { position: fixed; inset: 0; z-index: 30; display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; overflow: hidden;
+    background: radial-gradient(circle at center, color-mix(in srgb, var(--rc) 50%, #000) 0%, rgba(0,0,0,.94) 72%); }
   .bigov.open { display: flex; animation: fadein .25s; }
-  .bigov .rays { position: absolute; width: 160vmax; height: 160vmax; background: repeating-conic-gradient(from 0deg, color-mix(in srgb, var(--rc) 30%, transparent) 0 8deg, transparent 8deg 20deg);
-    animation: spin 12s linear infinite; opacity: .5; }
+  .bigov .rays { position: absolute; width: 170vmax; height: 170vmax; background: repeating-conic-gradient(from 0deg, color-mix(in srgb, var(--rc) 34%, transparent) 0 8deg, transparent 8deg 20deg); animation: spin 14s linear infinite; opacity: .55; }
   .bigov .bigtext { position: relative; font-size: clamp(54px, 24vw, 140px); font-weight: 900; letter-spacing: 2px; color: #fff; line-height: 1;
     text-shadow: 0 0 20px var(--rc), 0 0 50px var(--rc), 0 0 90px var(--rc); animation: pop .7s cubic-bezier(.2,1.4,.4,1) both, pulse 1.2s .7s ease-in-out infinite; }
-  .bigov .bigsub { position: relative; margin-top: 18px; font-size: 22px; font-weight: 700; color: #fff; }
+  .bigov .bigsub { position: relative; margin-top: 18px; font-size: 22px; font-weight: 800; color: #fff; }
   .bigov .bighint { position: relative; margin-top: 26px; color: rgba(255,255,255,.7); font-size: 13px; }
   @keyframes pop { 0% { transform: scale(.2) rotate(-8deg); opacity: 0; } 100% { transform: scale(1) rotate(0); opacity: 1; } }
   @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.07); } }
   @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
-  .toast { position: fixed; left: 50%; bottom: calc(90px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: rgba(20,20,24,.95); color: #fff;
-    padding: 10px 16px; border-radius: 12px; z-index: 40; max-width: 88%; text-align: center; display: none; font-size: 14px; }
-  .toast.show { display: block; }
-  .offer { background: var(--card); border-radius: 14px; padding: 12px; margin-bottom: 10px; }
+
+  /* ---------- апгрейд ---------- */
+  .dial { position: relative; width: min(66vw, 250px); aspect-ratio: 1; margin: 6px auto 12px; border-radius: 50%; }
+  .dial-ring { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(var(--good) 0 0%, rgba(255,255,255,.1) 0%);
+    -webkit-mask: radial-gradient(farthest-side, transparent 68%, #000 69%); mask: radial-gradient(farthest-side, transparent 68%, #000 69%); filter: drop-shadow(0 0 14px rgba(34,197,94,.45)); }
+  .dial::before { content: ""; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 1px var(--stroke) inset, 0 0 0 8px rgba(255,255,255,.03); pointer-events: none; }
+  .needle { position: absolute; inset: 0; transform: rotate(0deg); }
+  .needle i { position: absolute; left: 50%; top: -6px; width: 0; height: 0; margin-left: -9px; border-left: 9px solid transparent; border-right: 9px solid transparent; border-top: 22px solid #fff; filter: drop-shadow(0 2px 6px rgba(0,0,0,.6)); }
+  .dial-center { position: absolute; inset: 22%; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: radial-gradient(circle, #1b2046, #0d1024); box-shadow: 0 0 0 1px var(--stroke) inset; }
+  .dial-center b { font-size: 30px; font-weight: 900; }
+  .dial-center span { font-size: 11px; color: var(--muted); letter-spacing: .12em; text-transform: uppercase; }
+  .rtp { display: inline-block; padding: 3px 10px; border-radius: 999px; background: rgba(34,197,94,.16); color: #4ade80; font-weight: 800; font-size: 12px; border: 1px solid rgba(34,197,94,.4); }
+  .kv { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--stroke); gap: 10px; }
+  .kv:last-child { border-bottom: 0; }
+
+  /* ---------- общее ---------- */
+  .row { display: flex; align-items: center; gap: 10px; padding: 11px 13px; border-radius: 14px; background: var(--panel); border: 1px solid var(--stroke); margin-bottom: 7px; }
+  .row.me { border-color: var(--accent2); box-shadow: 0 0 0 1px var(--accent2) inset; }
+  .row .rk { width: 30px; text-align: center; font-weight: 900; }
+  .row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .row .pts { font-weight: 800; }
+  .row.click { cursor: pointer; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+  .stat { background: var(--panel); border: 1px solid var(--stroke); border-radius: 16px; padding: 13px; }
+  .stat b { display: block; font-size: 24px; font-weight: 900; margin-top: 2px; }
+  .menu { display: grid; gap: 10px; }
+  .menu button { display: flex; align-items: center; gap: 14px; text-align: left; padding: 16px; border-radius: 18px; border: 1px solid var(--stroke); background: var(--panel); color: var(--text); font-size: 17px; font-weight: 800; cursor: pointer; }
+  .menu button span { font-size: 28px; }
+  .menu button small { display: block; color: var(--muted); font-weight: 500; font-size: 13px; margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 8px 4px; border-bottom: 1px solid var(--stroke); font-size: 14px; }
+  th { color: var(--muted); font-weight: 600; }
+  nav { position: fixed; left: 10px; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom)); max-width: 620px; margin: 0 auto; display: flex; z-index: 8; padding: 6px;
+    border-radius: 24px; background: rgba(20,24,48,.82); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border: 1px solid var(--stroke); box-shadow: 0 14px 40px rgba(0,0,0,.55); }
+  nav button { flex: 1; padding: 7px 0 6px; background: none; border: 0; border-radius: 18px; color: var(--muted); font-size: 10.5px; font-weight: 700; cursor: pointer; transition: all .2s; }
+  nav button span { display: block; font-size: 21px; transition: transform .2s; }
+  nav button.active { color: #fff; background: var(--grad); box-shadow: 0 6px 18px rgba(124,92,255,.5); }
+  nav button.active span { transform: translateY(-1px) scale(1.12); }
+  .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.6); backdrop-filter: blur(4px); display: none; align-items: flex-end; z-index: 20; }
+  .sheet-bg.open { display: flex; animation: fadein .2s; }
+  .sheet { width: 100%; max-width: 640px; margin: 0 auto; background: #12162a; border-radius: 26px 26px 0 0; padding: 18px 18px calc(22px + env(safe-area-inset-bottom)); border: 1px solid var(--stroke); }
+  .sheet .big { width: min(54vw, 210px); margin: 0 auto 14px; }
+  .sheet h2 { margin: 0 0 4px; text-align: center; text-transform: none; font-size: 20px; color: var(--text); }
+  .modal { position: fixed; inset: 0; z-index: 35; display: none; align-items: center; justify-content: center; padding: 20px; background: rgba(0,0,0,.75); backdrop-filter: blur(6px); }
+  .modal.open { display: flex; animation: fadein .2s; }
+  .modal .mbox { width: 100%; max-width: 360px; text-align: center; background: #12162a; border: 1px solid var(--stroke); border-radius: 26px; padding: 22px 18px; animation: pop .5s cubic-bezier(.2,1.3,.4,1) both; }
+  .modal .mbox .tcg { width: min(48vw, 190px); margin: 10px auto; }
+  .modal h3 { margin: 0 0 4px; font-size: 24px; font-weight: 900; }
+  .toast { position: fixed; left: 50%; bottom: calc(100px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: rgba(10,12,24,.96); border: 1px solid var(--stroke); color: #fff;
+    padding: 11px 18px; border-radius: 14px; z-index: 50; max-width: 88%; text-align: center; display: none; font-size: 14px; font-weight: 600; }
+  .toast.show { display: block; animation: rise .2s; }
+  .offer { background: var(--panel); border: 1px solid var(--stroke); border-radius: 18px; padding: 13px; margin-bottom: 10px; }
   .help p { margin: 6px 0; }
   .help ul { margin: 6px 0; padding-left: 20px; }
-  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); font-size: 13px; }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--stroke); font-size: 12px; font-weight: 700; }
+  .center { text-align: center; padding: 34px 10px; }
+  .back { display: inline-block; margin: 2px 0 6px; padding: 7px 13px; border-radius: 12px; border: 1px solid var(--stroke); background: var(--panel); color: var(--text); font-size: 14px; font-weight: 700; cursor: pointer; }
 </style>
 </head>
 <body>
+<div class="bgfx"></div>
+<header class="top">
+  <div class="logo">🧠 <b>BRAINROT</b><i>CARDS</i></div>
+  <div class="hud" id="hud"></div>
+</header>
 <div class="wrap">
   <div id="banner" class="banner" style="display:none"></div>
   <div id="view"><div class="center muted">Загрузка…</div></div>
 </div>
 <nav>
   <button data-tab="play" class="active"><span>🎴</span>Играть</button>
-  <button data-tab="cards"><span>🗂</span>Карты</button>
+  <button data-tab="cards"><span>🗂</span>Коллекция</button>
+  <button data-tab="upgrade"><span>⚡</span>Апгрейд</button>
   <button data-tab="trade"><span>🔄</span>Обмен</button>
-  <button data-tab="top"><span>🏆</span>Топ</button>
-  <button data-tab="profile"><span>👤</span>Профиль</button>
-  <button data-tab="help"><span>❓</span>Помощь</button>
+  <button data-tab="more"><span>☰</span>Ещё</button>
 </nav>
 <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet"></div></div>
 <div class="bigov" id="big"></div>
+<div class="modal" id="modal"></div>
 <div class="toast" id="toast"></div>
 
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
-if (tg) { tg.ready(); tg.expand(); }
+if (tg) {
+  tg.ready(); tg.expand();
+  try { tg.setHeaderColor("#0a0c14"); tg.setBackgroundColor("#0a0c14"); if (tg.setBottomBarColor) tg.setBottomBarColor("#0a0c14"); } catch (e) {}
+}
 
-const RCOLOR = { "Common": "#9ca3af", "Rare": "#3b82f6", "Epic": "#a855f7", "Legendary": "#eab308", "Mythic": "#ef4444",
-  "Brainrot God": "#14b8a6", "Secret": "#64748b", "ULTRA": "#22d3ee", "OG": "#f59e0b" };
-const colorOf = (r) => RCOLOR[r] || "#8b93a1";
+// цвета редкостей: основной и второй для рамки карточки
+const RC = { "Common": ["#9ca3af", "#4b5563"], "Rare": ["#3b82f6", "#1e40af"], "Epic": ["#a855f7", "#6b21a8"], "Legendary": ["#fbbf24", "#b45309"],
+  "Mythic": ["#fb7185", "#9f1239"], "Brainrot God": ["#2dd4bf", "#115e59"], "Secret": ["#94a3b8", "#1e293b"], "ULTRA": ["#22d3ee", "#6366f1"], "OG": ["#fde047", "#d97706"] };
+const rc = (r) => RC[r] || ["#8b93a1", "#4b5563"];
+const colorOf = (r) => rc(r)[0];
+const FOIL = new Set(["Legendary", "Mythic", "Brainrot God", "Secret", "ULTRA", "OG"]);
+const HOLO = new Set(["ULTRA", "OG"]);
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
 };
+const MORE_TABS = new Set(["top", "profile", "help"]);
 
 const S = {
   tab: "play", me: null, chat: store.get("chat"), scope: "chat", filter: "all", onlyMine: false,
@@ -160,7 +254,8 @@ const S = {
   trade: { q: "", players: null, player: null, theirCards: [], selWant: new Set(), selGive: new Set(), incoming: [], msg: "", busy: false },
   eventAt: 0, boostAt: { speed: 0, luck: 0 }, contestAt: 0,
 };
-let P = {};  // ссылки на элементы вкладки «Играть», чтобы анимация не сбрасывалась при обновлении таймера
+const U = { stake: new Map(), target: null, busy: false };
+let P = {};  // ссылки на элементы текущей вкладки, чтобы анимации не сбрасывались при обновлении таймера
 
 // из группы приложение открывается ссылкой со startapp=top_<id чата>
 const sp = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || new URLSearchParams(location.search).get("startapp") || "";
@@ -176,7 +271,7 @@ function el(tag, props, ...kids) {
     else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
     else e.setAttribute(k, v);
   }
-  for (const kid of kids.flat()) if (kid != null) e.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  for (const kid of kids.flat()) if (kid != null && kid !== false) e.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
   return e;  // текст всегда вставляется как текст, а не как HTML
 }
 const $ = (id) => document.getElementById(id);
@@ -189,7 +284,7 @@ const haptic = (kind) => { try {
 let toastTimer = null;
 function toast(text) {
   const t = $("toast"); t.textContent = text; t.classList.add("show");
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3000);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
 }
 
 async function api(path, body) {
@@ -208,6 +303,8 @@ function fmt(n) {
 }
 const fmtLong = (n) => { n = Math.max(0, n | 0); const d = Math.floor(n / 86400), h = Math.floor((n % 86400) / 3600), m = Math.floor((n % 3600) / 60);
   return d ? d + " д " + h + " ч" : h ? h + " ч " + m + " мин" : m + " мин"; };
+const fmtVal = (v) => (v >= 100 ? String(Math.round(v)) : v.toFixed(1));
+const cardInfo = (name) => S.me && S.me.cards.find((c) => c.name === name);
 
 async function load() {
   const cp = chatParam();
@@ -236,14 +333,23 @@ function renderBanner() {
     el("div", {}, ev.active ? "🔥 Ивент удачи ×" + ev.luck : "⏳ До ивента удачи"),
     el("b", { id: "cd" }, fmt(Math.round((S.eventAt - Date.now()) / 1000))));
 }
+function renderHud() {
+  const h = $("hud");
+  if (!S.me) { h.replaceChildren(); return; }
+  h.replaceChildren(el("span", { class: "pillx" }, "⭐ " + S.me.stats.points));
+}
 
 function render() {
-  renderBanner();
-  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === S.tab));
+  renderBanner(); renderHud();
+  const active = MORE_TABS.has(S.tab) ? "more" : S.tab;
+  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === active));
   const view = $("view");
+  P = {};
   if (S.tab === "play") view.replaceChildren(viewPlay());
   else if (S.tab === "cards") view.replaceChildren(...viewCards());
+  else if (S.tab === "upgrade") view.replaceChildren(viewUpgrade());
   else if (S.tab === "trade") view.replaceChildren(viewTrade());
+  else if (S.tab === "more") view.replaceChildren(...viewMore());
   else if (S.tab === "profile") view.replaceChildren(...viewProfile());
   else if (S.tab === "help") view.replaceChildren(...viewHelp());
   else viewTop(view);
@@ -262,8 +368,7 @@ function tick() {
 }
 setInterval(tick, 250);
 
-/* ---------------- общие кусочки ---------------- */
-const chip = (text, active, onclick) => el("button", { class: "chip" + (active ? " active" : ""), onclick: () => { haptic(); onclick(); } }, text);
+/* ---------------- карточка в стиле настоящих карточных игр ---------------- */
 function picture(c) {
   if (c.image) {
     const img = el("img", { src: "/images/" + encodeURIComponent(c.image), alt: c.name, loading: "lazy" });
@@ -272,35 +377,54 @@ function picture(c) {
   }
   return document.createTextNode(c.emoji);
 }
-function tile(c, opts) {
-  opts = opts || {};
-  const sel = opts.selected ? opts.selected(c) : false;
-  return el("div", { class: "tile" + (c.count || opts.noLock ? "" : " locked") + (sel ? " sel" : ""), style: "--rc:" + colorOf(c.rarity),
-      onclick: () => { haptic(); (opts.onclick || openSheet)(c); } },
-    el("div", { class: "pic" }, picture(c)),
-    c.count > 1 ? el("div", { class: "badge" }, "×" + c.count) : null,
-    sel ? el("div", { class: "check" }, "✅") : (c.count || opts.noLock ? null : el("div", { class: "lock" }, "🔒")),
-    el("div", { class: "nm" }, c.name));
+function tcg(c, o) {
+  o = o || {};
+  const [c1, c2] = rc(c.rarity);
+  const info = S.me ? S.me.rarities.find((x) => x.name === c.rarity) : null;
+  const idx = S.me ? S.me.cards.findIndex((x) => x.name === c.name) + 1 : 0;
+  const pts = c.points != null ? c.points : (info ? info.points : "");
+  const cls = "tcg" + (FOIL.has(c.rarity) ? " foil" : "") + (HOLO.has(c.rarity) ? " holo" : "") + (o.locked ? " locked" : "") + (o.live ? " live" : "");
+  return el("div", { class: cls, style: "--rc:" + c1 + ";--rc2:" + c2 },
+    el("div", { class: "tcg-frame" }, el("div", { class: "tcg-in" },
+      el("div", { class: "tcg-head" }, el("span", { class: "tcg-name" }, c.name), el("span", { class: "tcg-pts" }, String(pts))),
+      el("div", { class: "tcg-art" }, picture(c)),
+      el("div", { class: "tcg-band" }, el("span", { class: "gem" }, c.emoji), c.rarity.toUpperCase()),
+      el("div", { class: "tcg-foot" }, el("span", {}, info ? "Шанс " + info.chance + "%" : ""), el("span", {}, idx ? "№" + String(idx).padStart(2, "0") : "")))),
+    el("div", { class: "tcg-shine" }));
 }
+function tile(c, o) {
+  o = o || {};
+  const sel = !!o.selected;
+  const locked = !c.count && !o.noLock;
+  return el("div", { class: "tile" + (locked ? " locked" : "") + (sel ? " sel" : "") + (o.dim ? " dim" : ""),
+      onclick: () => { haptic(); (o.onclick || openSheet)(c); } },
+    tcg(c, { locked }),
+    o.badge ? el("div", { class: "badge" }, o.badge) : (c.count > 1 && !o.noCount ? el("div", { class: "badge" }, "×" + c.count) : null),
+    locked ? el("div", { class: "lock" }, "🔒") : null,
+    sel && o.check ? el("div", { class: "check" }, "✅") : null,
+    o.chance != null ? el("div", { class: "chance", style: "background:" + (o.chance > 0.6 ? "#16a34a" : o.chance > 0.25 ? "#ca8a04" : "#dc2626") }, (o.chance * 100).toFixed(o.chance < 0.1 ? 1 : 0) + "%") : null);
+}
+const chip = (text, active, onclick) => el("button", { class: "chip" + (active ? " active" : ""), onclick: () => { haptic(); onclick(); } }, text);
 const kv = (k, v) => el("div", { class: "kv" }, el("span", { class: "muted" }, k), el("b", {}, v));
 function openSheet(c) {
   const r = S.me.rarities.find((x) => x.name === c.rarity) || {};
   $("sheet").replaceChildren(
-    el("div", { class: "big", style: "--rc:" + colorOf(c.rarity) }, picture(c)),
+    el("div", { class: "big" }, tcg(c, { live: true })),
     el("h2", {}, c.name),
-    el("div", { class: "muted", style: "text-align:center;margin-bottom:8px" }, c.emoji + " " + c.rarity),
+    el("div", { class: "muted", style: "text-align:center;margin-bottom:10px" }, c.emoji + " " + c.rarity),
     kv("У тебя", c.count ? "×" + c.count : "нет"), kv("Очки за выпадение", r.points), kv("Шанс редкости", r.chance + "%"),
-    kv("Обмен", c.tradable ? "можно менять" : "нельзя менять"),
-    el("button", { class: "btn", onclick: closeSheet }, "Закрыть"));
+    kv("Ценность в апгрейде", fmtVal(c.value || 0)), kv("Обмен", c.tradable ? "можно менять" : "нельзя менять"),
+    el("button", { class: "btn alt", onclick: closeSheet }, "Закрыть"));
   $("sheetBg").classList.add("open");
 }
 function closeSheet() { $("sheetBg").classList.remove("open"); }
 $("sheetBg").addEventListener("click", (e) => { if (e.target.id === "sheetBg") closeSheet(); });
+function openModal(...kids) { const m = $("modal"); m.replaceChildren(el("div", { class: "mbox" }, ...kids)); m.classList.add("open"); }
+function closeModal() { $("modal").classList.remove("open"); }
 
 /* ---------------- вкладка «Играть» ---------------- */
 function viewPlay() {
   const me = S.me;
-  P = {};
   const root = el("div", {});
   const options = me.chats.map((c) => {
     const o = el("option", { value: String(c.id) }, c.private ? "👤 Личный зачёт" : "💬 " + c.title);
@@ -313,10 +437,12 @@ function viewPlay() {
   P.boosts = el("div", { class: "chips" });
   root.append(P.boosts);
 
-  const back = el("div", { class: "face back" }, el("div", { class: "bm" }, "🎴"), el("div", { class: "bt" }, "BRAINROT CARDS"));
+  const back = el("div", { class: "tcg-back" }, el("div", {},
+    el("div", { class: "emb" }, "🧠"), el("div", { class: "bt" }, "BRAINROT"), el("div", { class: "tap" }, "НАЖМИ НА КАРТУ")));
   P.front = el("div", { class: "face front" });
-  P.card = el("div", { class: "flip", onclick: doRoll }, el("div", { class: "flip-inner" }, back, P.front));
-  root.append(el("div", { class: "stage" }, P.card));
+  P.card = el("div", { class: "flip", onclick: doRoll }, el("div", { class: "flip-inner" }, el("div", { class: "face" }, back), P.front));
+  P.stage = el("div", { class: "stage" }, P.card);
+  root.append(P.stage);
 
   P.status = el("div", { class: "status" }, "");
   P.barFill = el("div", {});
@@ -325,7 +451,7 @@ function viewPlay() {
   root.append(P.status, P.bar, P.info);
 
   if (me.bonus.configured && !me.bonus.claimed) {
-    root.append(el("div", { class: "box" },
+    root.append(el("div", { class: "box glow" },
       el("b", {}, "🎁 Бонус за подписку"),
       el("div", { class: "muted" }, "Подпишись на наш канал и получи ускорение на " + me.bonus.minutes + " мин.: карточка раз в " + me.roll.cooldown_boost + " сек. вместо " + me.roll.normal_cooldown + "."),
       el("button", { class: "btn small", onclick: openChannel }, "📣 Подписаться"),
@@ -342,7 +468,7 @@ function viewPlay() {
 
 function contestBox(c) {
   const rows = c.top.map((r) => el("div", { class: "row" + (r.me ? " me" : "") },
-    el("div", { class: "rk" }, ["🥇", "🥈", "🥉"][r.rank - 1] || r.rank), el("div", { class: "nm" }, r.name), el("div", { class: "pt" }, r.points + " очк.")));
+    el("div", { class: "rk" }, ["🥇", "🥈", "🥉"][r.rank - 1] || r.rank), el("div", { class: "nm" }, r.name), el("div", { class: "pts" }, r.points + " очк.")));
   return el("div", { class: "box" },
     el("b", {}, "🏁 Конкурс очков" + (c.scope === "global" ? " (все чаты)" : "")),
     el("div", {}, "Приз: ", el("b", {}, c.prize)),
@@ -351,9 +477,10 @@ function contestBox(c) {
     el("div", { class: "muted" }, c.me.rank ? "Ты на " + c.me.rank + " месте: " + c.me.points + " очк." : "Ты пока не в таблице, выбей карточку!"));
 }
 
+function resultCard(r) { return { name: r.card, rarity: r.rarity, emoji: r.emoji, image: r.image, points: r.points }; }
 function showFront(r) {
-  P.front.setAttribute("style", "--rc:" + colorOf(r.rarity));
-  P.front.replaceChildren(picture({ image: r.image, emoji: r.emoji, name: r.card }), el("div", { class: "fname" }, r.card));
+  P.front.replaceChildren(tcg(resultCard(r), { live: true }));
+  P.stage.setAttribute("style", "--rc:" + colorOf(r.rarity));
 }
 function showInfo(r) {
   const notes = [];
@@ -362,15 +489,25 @@ function showInfo(r) {
   if (r.speed_boost) notes.push("⚡ ускорение");
   const parts = [
     el("div", { class: "rn" }, r.emoji + " " + r.card),
-    el("div", { class: "rtag", style: "--rc:" + colorOf(r.rarity) }, r.rarity),
+    el("div", { class: "rtag", style: "--rc:" + rc(r.rarity)[0] + ";--rc2:" + rc(r.rarity)[1] }, r.rarity),
     el("div", {}, "+" + r.points + " очков" + (r.count > 1 ? " · у тебя ×" + r.count : " · новая карточка!")),
   ];
   if (notes.length) parts.push(el("div", { class: "muted" }, notes.join(" · ")));
   P.info.replaceChildren(...parts);
 }
+function burst(color, n) {
+  if (!P.stage) return;
+  const made = [];
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, d = 90 + Math.random() * 120;
+    const dot = el("span", { class: "pt", style: "background:" + color + ";--dx:" + Math.round(Math.cos(a) * d) + "px;--dy:" + Math.round(Math.sin(a) * d) + "px" });
+    made.push(dot); P.stage.append(dot);
+  }
+  setTimeout(() => made.forEach((d) => d.remove && d.remove()), 1100);
+}
 
 async function doRoll() {
-  if (S.roll.busy || S.tab !== "play") return;
+  if (S.roll.busy || S.tab !== "play" || !P.card) return;
   const left = (S.roll.readyAt - Date.now()) / 1000;
   if (left > 0) {
     haptic("error"); P.card.classList.add("shake");
@@ -388,8 +525,10 @@ async function doRoll() {
       if (S.tab === "play" && P.card) {
         showFront(r); showInfo(r);
         P.card.classList.add("flipped");  // анимация переворота
+        P.stage.classList.add("aura");
+        setTimeout(() => burst(colorOf(r.rarity), r.big ? 36 : FOIL.has(r.rarity) ? 22 : 12), 450);
         haptic(r.big ? "ok" : "hit");
-        if (r.big) setTimeout(() => bigOverlay(r), 750);
+        if (r.big) setTimeout(() => bigOverlay(r), 800);
       }
       refreshQuiet();
     }
@@ -401,7 +540,7 @@ async function refreshQuiet() {  // обновляем коллекцию и о�
   try {
     const cp = chatParam();
     const me = await api("/api/me" + (cp ? "?chat=" + encodeURIComponent(cp) : ""));
-    S.me = me;
+    S.me = me; renderHud();
     for (const k of Object.keys(me.boosts)) S.boostAt[k] = Date.now() + me.boosts[k] * 1000;
     S.contestAt = me.contest ? Date.now() + me.contest.seconds * 1000 : 0;
   } catch (e) {}
@@ -416,7 +555,7 @@ function updatePlay() {
   const total = S.roll.total || 25;
   P.barFill.style.width = (left > 0 ? Math.round((1 - left / total) * 100) : 100) + "%";
   if (left <= 0 && !S.roll.busy && P.card.classList.contains("flipped")) {  // пауза закончилась: переворачиваем обратно
-    P.card.classList.remove("flipped"); P.info.replaceChildren();
+    P.card.classList.remove("flipped"); P.stage.classList.remove("aura"); P.info.replaceChildren();
   }
   const chips = [];
   const names = { speed: "⚡ Скорость", luck: "🍀 Удача" };
@@ -450,7 +589,7 @@ async function claimBonus() {
   } catch (e) { toast(e.message); }
 }
 
-/* ---------------- вкладка «Карты» ---------------- */
+/* ---------------- вкладка «Коллекция» ---------------- */
 function viewCards() {
   const me = S.me, cards = me.cards;
   const owned = cards.filter((c) => c.count > 0).length;
@@ -468,11 +607,110 @@ function viewCards() {
   ];
 }
 
+/* ---------------- вкладка «Апгрейд» ---------------- */
+function stakeSum() { let v = 0, n = 0; for (const [k, q] of U.stake) { const c = cardInfo(k); v += (c ? c.value : 0) * q; n += q; } return { v, n }; }
+function chanceOf(name) { const { v } = stakeSum(); const c = cardInfo(name); return v > 0 && c ? S.me.upgrade.rtp * v / c.value : 0; }
+function chanceOk(p) { const u = S.me.upgrade; return p >= u.min_chance - 1e-9 && p <= u.max_chance + 1e-9; }
+
+function viewUpgrade() {
+  const me = S.me, up = me.upgrade;
+  const needle = el("div", { class: "needle" }, el("i", {}));
+  const ring = el("div", { class: "dial-ring" });
+  const centerB = el("b", {}, "0%");
+  P.dial = { ring, needle, centerB };
+  P.sum = el("div", { class: "box" });
+  P.stakeBox = el("div", {}); P.targetBox = el("div", {});
+  P.go = el("button", { class: "btn gold", onclick: doUpgrade }, "⚡ Апгрейд");
+  const root = el("div", {},
+    el("h1", {}, "Апгрейд"),
+    el("p", { class: "sub" }, "Поставь карточки и выбери, какую хочешь получить. Чем выше шанс, тем ближе ценность цели к ценности ставки. Если не повезёт, ставка сгорит."),
+    el("div", { class: "dial" }, ring, needle, el("div", { class: "dial-center" }, centerB, el("span", {}, "шанс"))),
+    el("div", { style: "text-align:center;margin-bottom:10px" }, el("span", { class: "rtp" }, "RTP " + Math.round(up.rtp * 100) + "%"),
+      el("span", { class: "muted", style: "margin-left:8px;font-size:12px" }, "в среднем возвращается " + Math.round(up.rtp * 100) + "% ценности ставки")),
+    P.sum,
+    el("h2", {}, "1. Что ставишь (нажимай на карточки)"), P.stakeBox,
+    el("h2", {}, "2. Что хочешь получить"), P.targetBox,
+    P.go,
+    el("p", { class: "sub", style: "margin-top:12px" }, "Игровая механика: используются только карточки из твоей коллекции. Карточки не имеют денежной стоимости, за звёзды их купить нельзя, очки и конкурсы апгрейд не затрагивает. Лимит: " + up.limit + " апгрейдов в сутки."));
+  renderUpgrade();
+  return root;
+}
+
+function setDial(p) {
+  const pct = Math.max(0, Math.min(100, p * 100));
+  P.dial.ring.style.background = "conic-gradient(#22c55e 0 " + pct + "%, rgba(255,255,255,.1) " + pct + "% 100%)";
+  P.dial.centerB.textContent = (pct < 10 && pct > 0 ? pct.toFixed(1) : Math.round(pct)) + "%";
+}
+function renderUpgrade() {
+  if (!P.dial) return;
+  const me = S.me, up = me.upgrade, { v, n } = stakeSum();
+  if (U.target && !(chanceOk(chanceOf(U.target)))) U.target = null;
+  const tInfo = U.target ? cardInfo(U.target) : null;
+  const p = U.target ? chanceOf(U.target) : 0;
+  setDial(p);
+
+  P.sum.replaceChildren(
+    kv("Ставка", n ? n + " карт. · ценность " + fmtVal(v) : "не выбрана"),
+    kv("Цель", tInfo ? tInfo.name + " · ценность " + fmtVal(tInfo.value) : "не выбрана"),
+    kv("Шанс успеха", tInfo ? (p * 100).toFixed(p < 0.1 ? 2 : 1) + "%" : "—"),
+    kv("Апгрейдов сегодня", up.used + " из " + up.limit));
+
+  const owned = me.cards.filter((c) => c.count > 0);
+  P.stakeBox.replaceChildren(owned.length
+    ? el("div", { class: "grid" }, owned.map((c) => tile(c, {
+        noCount: true, selected: U.stake.has(c.name), badge: U.stake.has(c.name) ? U.stake.get(c.name) + "/" + c.count : "×" + c.count,
+        onclick: (x) => { if (U.busy) return; const cur = U.stake.get(x.name) || 0; let next = cur + 1;
+          if (next > x.count) next = 0; else if (stakeSum().n - cur + next > up.max_stake) { toast("В ставке не больше " + up.max_stake + " карточек"); return; }
+          if (next === 0) U.stake.delete(x.name); else U.stake.set(x.name, next); renderUpgrade(); } })))
+    : el("div", { class: "box muted" }, "У тебя пока нет карточек. Выбей несколько на вкладке «Играть»!"));
+  if (U.stake.size) P.stakeBox.append(el("button", { class: "btn small alt", onclick: () => { if (U.busy) return; U.stake.clear(); U.target = null; renderUpgrade(); } }, "Сбросить ставку"));
+
+  if (!n) P.targetBox.replaceChildren(el("div", { class: "box muted" }, "Сначала выбери ставку."));
+  else {
+    const reach = me.cards.filter((c) => chanceOk(chanceOf(c.name))).sort((a, b) => a.value - b.value);
+    P.targetBox.replaceChildren(reach.length
+      ? el("div", { class: "hscroll" }, reach.map((c) => tile(c, { noLock: true, noCount: true, chance: chanceOf(c.name), selected: U.target === c.name,
+          onclick: (x) => { if (U.busy) return; U.target = U.target === x.name ? null : x.name; renderUpgrade(); } })))
+      : el("div", { class: "box muted" }, "Для такой ставки нет подходящих карточек (шанс должен быть от " + Math.round(up.min_chance * 100) + "% до " + Math.round(up.max_chance * 100) + "%). Добавь или убери карточки."));
+  }
+  const can = !U.busy && U.target && n && up.used < up.limit;
+  if (can) P.go.removeAttribute && P.go.removeAttribute("disabled"); else P.go.setAttribute("disabled", "disabled");
+  P.go.textContent = U.busy ? "Крутим…" : "⚡ Апгрейд";
+}
+
+async function doUpgrade() {
+  if (U.busy || !U.target || !U.stake.size) return;
+  const stake = []; for (const [k, q] of U.stake) for (let i = 0; i < q; i++) stake.push(k);
+  U.busy = true; renderUpgrade(); haptic("hit");
+  try {
+    const r = await api("/api/upgrade", { stake, target: U.target });
+    if (!r.ok) { U.busy = false; haptic("error"); toast(r.error); renderUpgrade(); return; }
+    const arc = r.chance * 360;
+    const angle = r.won ? arc * (0.1 + 0.8 * Math.random()) : arc + (360 - arc) * (0.08 + 0.84 * Math.random());
+    const needle = P.dial.needle;
+    needle.style.transition = "none"; needle.style.transform = "rotate(0deg)";
+    void needle.offsetWidth;
+    needle.style.transition = "transform 4.2s cubic-bezier(.1,.7,.12,1)";
+    needle.style.transform = "rotate(" + (360 * 5 + angle) + "deg)";
+    setTimeout(() => finishUpgrade(r, stake), 4400);
+  } catch (e) { U.busy = false; toast(e.message); renderUpgrade(); }
+}
+async function finishUpgrade(r, stake) {
+  const tInfo = cardInfo(r.target);
+  haptic(r.won ? "ok" : "error");
+  const chanceTxt = "Шанс был " + (r.chance * 100).toFixed(r.chance < 0.1 ? 2 : 1) + "%";
+  const close = el("button", { class: "btn", onclick: async () => {
+    closeModal(); U.stake.clear(); U.target = null; U.busy = false;
+    await refreshQuiet(); if (S.tab === "upgrade") render(); } }, "Ок");
+  if (r.won) openModal(el("h3", {}, "🎉 Успех!"), tcg(Object.assign({}, tInfo, { count: 1 }), { live: true }),
+    el("div", { class: "muted" }, chanceTxt + ". Карточка «" + r.target + "» теперь у тебя (×" + r.count + ")."), close);
+  else openModal(el("h3", {}, "💨 Не повезло"), el("div", { style: "font-size:56px;margin:8px 0" }, "🔥"),
+    el("div", { class: "muted" }, chanceTxt + ". Карточки из ставки (" + stake.length + " шт.) сгорели. В среднем апгрейд возвращает 98% ценности, так что в следующий раз повезёт."), close);
+}
+
 /* ---------------- вкладка «Обмен» ---------------- */
 function viewTrade() {
-  const T = S.trade;
   const root = el("div", {});
-  P = {};
   root.append(el("h1", {}, "Обмен"));
   P.incoming = el("div", {});
   P.newBox = el("div", {});
@@ -484,7 +722,7 @@ function viewTrade() {
 async function loadIncoming() {
   try { S.trade.incoming = (await api("/api/trade/incoming")).offers; if (S.tab === "trade") renderIncoming(); } catch (e) {}
 }
-const cardNames = (list) => list.map((n) => { const c = S.me.cards.find((x) => x.name === n); return (c ? c.emoji + " " : "") + n; }).join(", ");
+const cardNames = (list) => list.map((n) => { const c = cardInfo(n); return (c ? c.emoji + " " : "") + n; }).join(", ");
 function renderIncoming() {
   if (!P.incoming) return;
   const list = S.trade.incoming;
@@ -512,7 +750,7 @@ function renderNew() {
     P.q = el("input", { class: "inp", type: "text", placeholder: "Найти игрока: имя, @username или ID", value: T.q,
       oninput: (e) => { T.q = e.target.value; clearTimeout(renderNew.t); renderNew.t = setTimeout(searchPlayers, 300); } });
     P.list = el("div", {});
-    P.newBox.replaceChildren(el("h2", {}, "Новый обмен"), el("div", { class: "muted", style: "margin-bottom:6px" },
+    P.newBox.replaceChildren(el("h2", {}, "Новый обмен"), el("div", { class: "sub" },
       "Менять можно все карточки, кроме Common. Выбери игрока, потом его карточки и свои."), P.q, P.list);
     if (T.players === null) searchPlayers(); else renderPlayers();
     return;
@@ -524,10 +762,10 @@ function renderNew() {
     el("h2", {}, "Обмен с " + T.player.name),
     el("button", { class: "btn small alt", onclick: () => { T.player = null; T.selWant.clear(); T.selGive.clear(); T.msg = ""; renderNew(); } }, "← Другой игрок"),
     el("h2", {}, "1. Что хочешь получить"),
-    T.theirCards.length ? el("div", { class: "grid" }, T.theirCards.map((c) => tile(c, { noLock: true, selected: (x) => T.selWant.has(x.name), onclick: (x) => toggle(T.selWant, x.name) })))
+    T.theirCards.length ? el("div", { class: "grid" }, T.theirCards.map((c) => tile(c, { noLock: true, check: true, selected: T.selWant.has(c.name), onclick: (x) => toggle(T.selWant, x.name) })))
       : el("div", { class: "muted" }, "У игрока нет карточек для обмена."),
     el("h2", {}, "2. Что отдаёшь (твои карточки)"),
-    mine.length ? el("div", { class: "grid" }, mine.map((c) => tile(c, { selected: (x) => T.selGive.has(x.name), onclick: (x) => toggle(T.selGive, x.name) })))
+    mine.length ? el("div", { class: "grid" }, mine.map((c) => tile(c, { check: true, selected: T.selGive.has(c.name), onclick: (x) => toggle(T.selGive, x.name) })))
       : el("div", { class: "muted" }, "У тебя пока нет карточек для обмена. Выбей что-нибудь покруче Common!"),
   ];
   if (T.msg) parts.push(el("div", { class: "box" }, T.msg));
@@ -570,7 +808,16 @@ async function sendOffer() {
   T.busy = false; renderNew();
 }
 
-/* ---------------- вкладка «Топ» ---------------- */
+/* ---------------- «Ещё»: меню, топ, профиль, помощь ---------------- */
+function viewMore() {
+  const item = (icon, title, desc, tab) => el("button", { onclick: () => { haptic(); S.tab = tab; render(); } }, el("span", {}, icon), el("div", {}, title, el("small", {}, desc)));
+  return [el("h1", {}, "Ещё"), el("div", { class: "menu" },
+    item("🏆", "Топ игроков", "рейтинг чата и общий, конкурс", "top"),
+    item("👤", "Профиль", "очки, бусты, бонус, шансы редкостей", "profile"),
+    item("❓", "Помощь", "как всё устроено", "help"))];
+}
+const backBtn = () => el("button", { class: "back", onclick: () => { haptic(); S.tab = "more"; render(); } }, "← Назад");
+
 async function viewTop(view) {
   view.replaceChildren(el("div", { class: "center muted" }, "Загрузка…"));
   try {
@@ -578,25 +825,24 @@ async function viewTop(view) {
     const t = await api("/api/top" + (cp && S.scope === "chat" ? "?chat=" + encodeURIComponent(cp) : ""));
     if (S.tab !== "top") return;
     const medals = ["🥇", "🥈", "🥉"];
-    const out = [el("h1", {}, t.scope === "chat" ? "Топ чата" : "Общий топ")];
+    const out = [backBtn(), el("h1", {}, t.scope === "chat" ? "Топ чата" : "Общий топ")];
     if (cp) out.push(el("div", { class: "seg" },
       chip("Этот чат", S.scope === "chat", () => { S.scope = "chat"; render(); }),
       chip("Общий", S.scope === "global", () => { S.scope = "global"; render(); })));
     if (S.me && S.me.contest) out.push(contestBox(S.me.contest));
     if (!t.rows.length) out.push(el("div", { class: "center muted" }, "Пока никто не играл"));
     for (const r of t.rows) out.push(el("div", { class: "row" + (r.me ? " me" : "") },
-      el("div", { class: "rk" }, medals[r.rank - 1] || r.rank), el("div", { class: "nm" }, r.name), el("div", { class: "pt" }, r.points + " очк.")));
-    if (!t.rows.some((r) => r.me)) out.push(el("div", { class: "row me" }, el("div", { class: "rk" }, t.me.rank), el("div", { class: "nm" }, "Ты"), el("div", { class: "pt" }, t.me.points + " очк.")));
+      el("div", { class: "rk" }, medals[r.rank - 1] || r.rank), el("div", { class: "nm" }, r.name), el("div", { class: "pts" }, r.points + " очк.")));
+    if (!t.rows.some((r) => r.me)) out.push(el("div", { class: "row me" }, el("div", { class: "rk" }, t.me.rank), el("div", { class: "nm" }, "Ты"), el("div", { class: "pts" }, t.me.points + " очк.")));
     view.replaceChildren(...out);
   } catch (e) { fail(e); }
 }
 
-/* ---------------- вкладка «Профиль» ---------------- */
+const stat = (k, v) => el("div", { class: "stat" }, el("span", { class: "muted" }, k), el("b", {}, v));
 function viewProfile() {
   const me = S.me, s = me.stats;
-  P = {};
   const out = [
-    el("h1", {}, "Профиль"),
+    backBtn(), el("h1", {}, "Профиль"),
     el("div", { class: "stats" }, stat("Очки (все чаты)", s.points), stat("Выпало карточек", s.rolled), stat("Уникальных", s.unique + "/" + s.catalog), stat("Твой ID", me.user_id)),
   ];
   if (s.chat) out.push(el("div", { class: "box" }, "Этот чат: ", el("b", {}, s.chat.rank + " место"), " · " + s.chat.points + " очков"));
@@ -618,13 +864,12 @@ function viewProfile() {
   if (me.contest) out.push(contestBox(me.contest));
 
   out.push(el("h2", {}, "Редкости"),
-    el("table", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Шанс"), el("th", {}, "Очки"), el("th", {}, "Обмен")),
-      ...me.rarities.map((r) => el("tr", {}, el("td", {}, r.emoji + " " + r.name), el("td", {}, r.chance + "%"), el("td", {}, r.points), el("td", {}, r.tradable ? "✅" : "—")))));
+    el("div", { class: "box" }, el("table", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Шанс"), el("th", {}, "Очки"), el("th", {}, "Обмен")),
+      ...me.rarities.map((r) => el("tr", {}, el("td", {}, r.emoji + " " + r.name), el("td", {}, r.chance + "%"), el("td", {}, r.points), el("td", {}, r.tradable ? "✅" : "—"))))));
   const ev = me.event;
-  out.push(el("p", { class: "muted" }, "Ивент удачи проходит каждые " + Math.floor(ev.period_min / 60) + " ч " + (ev.period_min % 60) + " мин и длится " + ev.duration_min + " мин: шанс карточек " + ev.boost_from + " и редче ×" + ev.luck + "."));
+  out.push(el("p", { class: "sub" }, "Ивент удачи проходит каждые " + Math.floor(ev.period_min / 60) + " ч " + (ev.period_min % 60) + " мин и длится " + ev.duration_min + " мин: шанс карточек " + ev.boost_from + " и редче ×" + ev.luck + "."));
   return out;
 }
-const stat = (k, v) => el("div", { class: "stat" }, el("span", { class: "muted" }, k), el("b", {}, v));
 async function buy(kind) {
   try {
     const r = await api("/api/boost_invoice", { kind });
@@ -637,32 +882,34 @@ async function buy(kind) {
   } catch (e) { toast(e.message); }
 }
 
-/* ---------------- вкладка «Помощь» ---------------- */
 function viewHelp() {
+  const me = S.me, up = me.upgrade;
   const sec = (title, ...paras) => el("div", { class: "box" }, el("b", {}, title), ...paras.map((p) => Array.isArray(p) ? el("ul", {}, p.map((x) => el("li", {}, x))) : el("p", {}, p)));
   return [
-    el("h1", {}, "Помощь"),
+    backBtn(), el("h1", {}, "Помощь"),
     el("div", { class: "help" },
       sec("🎴 Как выбивать карточки",
         "Открой вкладку «Играть» и нажми на карту: она перевернётся, и ты увидишь, что выпало. После каждой карты идёт пауза, её показывает таймер под картой. Когда он дойдёт до нуля, карта перевернётся обратно, и можно снова нажимать.",
         "Карточки можно выбивать и прямо в чате: напиши «карточка» или /card. Это одна и та же коллекция."),
       sec("💎 Редкости",
-        "Чем реже карточка, тем больше очков она даёт. Если выпала редкая карточка (Secret, ULTRA или OG), на весь экран появится название редкости. Все шансы и очки смотри на вкладке «Профиль»."),
+        "Чем реже карточка, тем больше очков она даёт. Если выпала редкая карточка (Secret, ULTRA или OG), на весь экран появится название редкости. Все шансы и очки смотри на вкладке «Ещё» → «Профиль»."),
       sec("🏆 Очки и рейтинг",
-        "За каждую выпавшую карточку ты получаешь очки. Над картой выбери, куда их засчитывать: в личный зачёт или в один из твоих чатов. На вкладке «Топ» видно рейтинг чата и общий рейтинг.",
-        "Купленные и обменянные карточки очков не дают, очки только за выпавшие."),
+        "За каждую выпавшую карточку ты получаешь очки. Над картой выбери, куда их засчитывать: в личный зачёт или в один из твоих чатов. Рейтинг чата и общий рейтинг видны в «Ещё» → «Топ».",
+        "Обменянные, выданные и полученные в апгрейде карточки очков не дают, очки только за выпавшие."),
+      sec("⚡ Апгрейд",
+        ["Поставь на вкладке «Апгрейд» одну или несколько своих карточек (до " + up.max_stake + ") и выбери карточку, которую хочешь получить.", "У каждой карточки есть ценность: чем реже она выпадает, тем выше ценность.", "Шанс = " + Math.round(up.rtp * 100) + "% × ценность ставки / ценность цели. Поэтому RTP равен " + Math.round(up.rtp * 100) + "%: в долгой игре апгрейд возвращает в среднем " + Math.round(up.rtp * 100) + "% ценности ставки.", "Шанс может быть от " + Math.round(up.min_chance * 100) + "% до " + Math.round(up.max_chance * 100) + "%. Если повезёт, получишь цель, если нет, карточки из ставки сгорят.", "Это игровая механика с карточками: они не имеют денежной стоимости и за звёзды не покупаются. Очки, конкурсы и розыгрыши апгрейд не затрагивает. Лимит: " + up.limit + " апгрейдов в сутки."]),
       sec("🔄 Обмен",
         ["Менять можно все карточки, кроме Common.", "Открой вкладку «Обмен» и найди игрока по имени, @username или ID (ID виден в «Профиле»).", "Выбери карточки игрока, которые хочешь получить, и свои, которые отдаёшь (до 5 с каждой стороны).", "Игрок получит предложение в личные сообщения с ботом и во вкладке «Обмен». Предложение действует 30 минут.", "Если игрок ни разу не нажимал Start у бота, предложение не дойдёт: попроси его открыть бота."]),
       sec("⚡ Ускорение и удача",
-        "В обычном режиме карточка выпадает раз в " + S.me.roll.normal_cooldown + " сек. Ускорение сокращает паузу до " + S.me.roll.cooldown_boost + " сек. Личная удача увеличивает шанс редких карточек вдвое.",
-        ["Бесплатно: подпишись на наш канал и нажми «Проверить подписку», это даёт ускорение на " + S.me.bonus.minutes + " мин. (один раз).", "За звёзды Telegram: вкладка «Профиль» → «Бусты». Оплата проходит внутри Telegram."]),
+        "В обычном режиме карточка выпадает раз в " + me.roll.normal_cooldown + " сек. Ускорение сокращает паузу до " + me.roll.cooldown_boost + " сек. Личная удача увеличивает шанс редких карточек вдвое.",
+        ["Бесплатно: подпишись на наш канал и нажми «Проверить подписку», это даёт ускорение на " + me.bonus.minutes + " мин. (один раз).", "За звёзды Telegram: «Ещё» → «Профиль» → «Бусты». Оплата проходит внутри Telegram."]),
       sec("🔥 Ивенты",
-        "Каждые " + Math.floor(S.me.event.period_min / 60) + " ч " + (S.me.event.period_min % 60) + " мин на " + S.me.event.duration_min + " мин включается ивент: шанс " + S.me.event.boost_from + " и более редких карточек вырастает в " + S.me.event.luck + " раза. Таймер до ивента виден вверху экрана."),
+        "Каждые " + Math.floor(me.event.period_min / 60) + " ч " + (me.event.period_min % 60) + " мин на " + me.event.duration_min + " мин включается ивент: шанс " + me.event.boost_from + " и более редких карточек вырастает в " + me.event.luck + " раза. Таймер до ивента виден вверху экрана."),
       sec("🏁 Конкурс очков и розыгрыши",
         "Иногда админы запускают конкурс: кто за срок наберёт больше всего очков, тот получает приз. Таблица конкурса видна на вкладках «Играть» и «Топ», а в чате её показывает /contest.",
         "Ещё бывают розыгрыши «выбей карточку первым»: кому она выпадет первой, тот и победитель. Это работает и в приложении."),
       sec("❓ Что-то не работает?",
-        ["Если пишет «Открой приложение из Telegram», открой его кнопкой у бота, а не по ссылке в браузере.", "Если таймер кажется неправильным, потяни вкладку вниз или закрой и открой приложение.", "По вопросам оплаты напиши боту /paysupport."])),
+        ["Если пишет «Открой приложение из Telegram», открой его кнопкой у бота, а не по ссылке в браузере.", "Если таймер кажется неправильным, закрой и открой приложение.", "По вопросам оплаты напиши боту /paysupport."])),
   ];
 }
 
