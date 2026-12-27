@@ -8,11 +8,13 @@ import logging
 import os
 import random
 import re
+import secrets
 import sqlite3
 import tempfile
 import threading
 import time
 import urllib.parse
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -80,15 +82,15 @@ SUPPORT_CONTACT = os.getenv("SUPPORT_CONTACT", "администратору б�
 
 # Редкости: (шанс в «весах», эмодзи). Чем больше число — тем чаще выпадает.
 RARITIES = {
-    "Common":       (33.5, "⚪"),
+    "Common":       (35.5, "⚪"),
     "Rare":         (25,   "🔵"),
-    "Epic":         (13,   "🟣"),
-    "Legendary":    (8,   "🟡"),
-    "Mythic":       (4,    "🔴"),
-    "Brainrot God": (2.1,  "🌈"),
-    "Secret":       (1,    "⬛"),
-    "ULTRA":        (0.09,  "💎"),
-    "OG":           (0.4,  "👑"),
+    "Epic":         (15,   "🟣"),
+    "Legendary":    (10,   "🟡"),
+    "Mythic":       (6,    "🔴"),
+    "Brainrot God": (3.5,  "🌈"),
+    "Secret":       (3,    "⬛"),
+    "ULTRA":        (0.5,  "💎"),
+    "OG":           (1.5,  "👑"),
 }
 
 
@@ -155,6 +157,13 @@ BOOST_SHOP = {                # что можно купить за звёзды
     "speed": {"title": "Скорость ×2", "stars": 25, "minutes": 30},
     "luck": {"title": "Удача ×2", "stars": 25, "minutes": 30},
 }
+# ---- Апгрейдер (только игровые карточки: без звёзд, очков, конкурсов и розыгрышей) ----
+UPGRADE_RTP = 0.98            # возврат игроку: в среднем 98% ценности ставки (шанс = RTP × ценность ставки / ценность цели)
+UPGRADE_MIN_CHANCE = 0.01     # шанс апгрейда не ниже 1%
+UPGRADE_MAX_CHANCE = 0.95     # и не выше 95%
+UPGRADE_MAX_STAKE = 10        # сколько карточек можно поставить за раз
+UPGRADE_DAILY_LIMIT = 50      # сколько апгрейдов можно сделать за сутки
+UPGRADE_PAUSE = 2             # пауза между апгрейдами, сек
 BIG_RARITIES = {"Secret", "ULTRA", "OG"}  # при выпадении в приложении показываем огромную надпись
 
 # ---- Сохранность данных: резервные копии базы в Telegram ----
@@ -268,6 +277,11 @@ def init_db():
             PRIMARY KEY (user_id, kind))"""
     )
     db.execute("CREATE TABLE IF NOT EXISTS bonus_claims (user_id INTEGER PRIMARY KEY, ts INTEGER)")
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS upgrades (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, stake TEXT, target TEXT,
+            chance REAL, won INTEGER, ts INTEGER)"""
+    )
     db.execute(
         """CREATE TABLE IF NOT EXISTS contests (
             id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT, chat_id INTEGER, prize TEXT,
@@ -615,7 +629,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Каждые {fmt_minutes(EVENT_PERIOD_MIN)} на {fmt_minutes(EVENT_DURATION_MIN)} включается ивент: "
         f"шанс карточек {EVENT_BOOST_FROM} и более редких ×{EVENT_LUCK}. /event — когда следующий.\n\n"
         "🎮 <b>Мини-приложение</b>\n"
-        "/app — открыть приложение: выбивай карточки с анимацией, меняйся, смотри коллекцию и рейтинг.\n\n"
+        "/app — открыть приложение: выбивай карточки с анимацией, меняйся, смотри коллекцию и рейтинг. Там же есть апгрейд: ставишь карточки и пробуешь получить более редкую (игровая механика, только карточки).\n\n"
         "⚡ <b>Бусты</b>\n"
         f"/boost — купить за звёзды ускорение (пауза {SPEED_COOLDOWN} сек. вместо {COOLDOWN_SECONDS}) или личную удачу ×{EVENT_LUCK}.\n"
         f"/bonus — ускорение на {BONUS_MINUTES} мин. бесплатно за подписку на наш канал (один раз).\n\n"
@@ -2041,9 +2055,16 @@ def web_contest(conn, roll_chat: int, user_id: int):
     }
 
 
+def card_values() -> dict:
+    """Ценность карточки = 1 / шанс выпасть именно ей (во сколько попыток в среднем её можно выбить)."""
+    total = sum(v[0] for v in RARITIES.values())
+    return {c: total / RARITIES[r][0] * len(CARDS[r]) for r, names in CARDS.items() for c in names}
+
+
 def web_me(conn, user_id: int, chat_id=None) -> dict:
     total_w = sum(v[0] for v in RARITIES.values())
     have = dict(conn.execute("SELECT card, cnt FROM collection WHERE user_id = ?", (user_id,)).fetchall())
+    values = card_values()
     cards = []
     for rarity in sorted(RARITIES, key=lambda r: RARITIES[r][0]):  # сначала самые редкие
         for name in CARDS[rarity]:
@@ -2051,7 +2072,7 @@ def web_me(conn, user_id: int, chat_id=None) -> dict:
             cards.append({
                 "name": name, "rarity": rarity, "emoji": RARITIES[rarity][1],
                 "count": have.get(name, 0), "image": img.name if img else None,
-                "tradable": rarity in TRADABLE,
+                "tradable": rarity in TRADABLE, "value": round(values[name], 4),
             })
     pts, rolled = conn.execute(
         "SELECT COALESCE(SUM(points), 0), COALESCE(SUM(cards), 0) FROM scores WHERE user_id = ?", (user_id,)
@@ -2095,6 +2116,13 @@ def web_me(conn, user_id: int, chat_id=None) -> dict:
             for k, i in BOOST_SHOP.items()
         ],
         "contest": web_contest(conn, roll_chat, user_id),
+        "upgrade": {
+            "rtp": UPGRADE_RTP, "min_chance": UPGRADE_MIN_CHANCE, "max_chance": UPGRADE_MAX_CHANCE,
+            "max_stake": UPGRADE_MAX_STAKE, "limit": UPGRADE_DAILY_LIMIT,
+            "used": conn.execute(
+                "SELECT COUNT(*) FROM upgrades WHERE user_id = ? AND ts > ?", (user_id, int(now) - 86400)
+            ).fetchone()[0],
+        },
         "rarities": [
             {"name": r, "emoji": v[1], "points": POINTS[r], "chance": round(v[0] / total_w * 100, 2),
              "tradable": r in TRADABLE, "big": r in BIG_RARITIES}
@@ -2409,7 +2437,57 @@ async def api_trade_respond(bot, user: dict, data: dict) -> dict:
     return {"ok": True, "status": "done"}
 
 
+last_upgrade: dict[int, float] = {}
+
+
+async def api_upgrade(bot, user: dict, data: dict) -> dict:
+    """Апгрейд: ставка карточками -> шанс получить более ценную. Очки, конкурсы и розыгрыши не затрагиваются."""
+    uid = user["id"]
+    remember_web_user(user)
+    stake = [c for c in data.get("stake", []) if isinstance(c, str) and c in CARD_RARITY]
+    target = data.get("target")
+    if not stake or not isinstance(target, str) or target not in CARD_RARITY:
+        return {"ok": False, "error": "Выбери карточки для ставки и цель."}
+    if len(stake) > UPGRADE_MAX_STAKE:
+        return {"ok": False, "error": f"В ставке не больше {UPGRADE_MAX_STAKE} карточек."}
+    now = time.time()
+    if now - last_upgrade.get(uid, 0) < UPGRADE_PAUSE:
+        return {"ok": False, "error": "Не так быстро, подожди пару секунд."}
+    used = db.execute("SELECT COUNT(*) FROM upgrades WHERE user_id = ? AND ts > ?", (uid, int(now) - 86400)).fetchone()[0]
+    if used >= UPGRADE_DAILY_LIMIT:
+        return {"ok": False, "error": f"Дневной лимит апгрейдов ({UPGRADE_DAILY_LIMIT}) исчерпан. Приходи завтра."}
+    need = Counter(stake)
+    for card, n in need.items():
+        if inv_count(uid, card) < n:
+            return {"ok": False, "error": f"У тебя нет столько копий «{card}»."}
+    values = card_values()
+    stake_value = sum(values[c] for c in stake)
+    chance = UPGRADE_RTP * stake_value / values[target]
+    if not (UPGRADE_MIN_CHANCE - 1e-9 <= chance <= UPGRADE_MAX_CHANCE + 1e-9):
+        return {"ok": False, "error": f"Шанс должен быть от {UPGRADE_MIN_CHANCE * 100:.0f}% до {UPGRADE_MAX_CHANCE * 100:.0f}%, сейчас {chance * 100:.2f}%."}
+    won = secrets.SystemRandom().random() < chance
+    try:
+        for card, n in need.items():
+            inv_add(uid, card, -n)
+        if won:
+            inv_add(uid, target, 1)
+        db.execute(
+            "INSERT INTO upgrades (user_id, stake, target, chance, won, ts) VALUES (?, ?, ?, ?, ?, ?)",
+            (uid, json.dumps(sorted(stake), ensure_ascii=False), target, chance, int(won), int(now)),
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    last_upgrade[uid] = now
+    return {
+        "ok": True, "won": won, "chance": chance, "target": target, "count": inv_count(uid, target),
+        "used": used + 1, "limit": UPGRADE_DAILY_LIMIT,
+    }
+
+
 API_POST = {
+    "/api/upgrade": api_upgrade,
     "/api/roll": api_roll, "/api/bonus": api_bonus, "/api/boost_invoice": api_boost_invoice,
     "/api/trade/offer": api_trade_offer, "/api/trade/respond": api_trade_respond,
 }
